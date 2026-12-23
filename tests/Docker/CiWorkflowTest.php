@@ -71,6 +71,8 @@ class CiWorkflowTest extends TestCase
             'docker' => ['runs-on', 'timeout-minutes', 'outputs', 'env', 'steps'],
             'publish' => ['if', 'needs', 'runs-on', 'timeout-minutes', 'permissions', 'env', 'steps'],
         ], $settings, self::CLOSED_LIST);
+        // Une machine de GitHub, neuve à chaque job : pas un runner à soi, où un autre travail aurait pu laisser quelque chose.
+        $this->assertSame(['quality' => 'ubuntu-24.04', 'docker' => 'ubuntu-24.04', 'publish' => 'ubuntu-24.04'], array_map(static fn (array $job): string => $job['runs-on'], $this->workflow['jobs']), self::CLOSED_LIST);
     }
 
     /** Une étape sautée est verte : une condition ajoutée à un essai publierait une image non essayée. */
@@ -230,27 +232,103 @@ class CiWorkflowTest extends TestCase
         ], $scripts, self::CLOSED_LIST);
     }
 
+    /** Ces étapes à la lettre, commentaires à part : un contrôle retiré, un « if ! commande » ou une option de construction en plus se voient. */
+    public function testEveryScriptOfQualityAndDockerRunsExactlyTheseLines(): void
+    {
+        $scripts = [];
+        foreach ($this->namedSteps('quality') + $this->namedSteps('docker') as $name => $step) {
+            if (str_contains($step['run'] ?? '', "\n")) {
+                $scripts[$name] = implode("\n", array_filter(explode("\n", $step['run']), static fn (string $line): bool => 1 !== preg_match('/^\s*(#|$)/', $line)));
+            }
+        }
+
+        $this->assertSame([
+            'quality : Vérifier les extensions chargées' => <<<'BASH'
+                php -m | sort > "$RUNNER_TEMP/extensions.txt"
+                cat "$RUNNER_TEMP/extensions.txt"
+                if grep -Eqx 'redis|apcu|memcached|xdebug|opentelemetry' "$RUNNER_TEMP/extensions.txt"; then
+                  echo "::error::une extension qui n'est pas dans la liste est chargée"
+                  exit 1
+                fi
+                [ "$(php -r 'echo ini_get("zend.assertions");')" = "1" ] || { echo "::error::zend.assertions ne vaut pas 1"; exit 1; }
+                for extension in pcov pdo_pgsql intl; do
+                  grep -qx "$extension" "$RUNNER_TEMP/extensions.txt" || { echo "::error::l'extension $extension manque"; exit 1; }
+                done
+                BASH,
+            'quality : Repérer le cache Composer' => <<<'BASH'
+                dir=$(composer config cache-files-dir)
+                echo "dir=$dir" >> "$GITHUB_OUTPUT"
+                BASH,
+            'quality : Contrôler les assets compilés' => <<<'BASH'
+                test -n "$(find public/assets -name 'app-*.js' -size +0)" || { echo "::error::app.js n'est pas compilé"; exit 1; }
+                test -n "$(find public/assets/styles -name '*.css' -size +0)" || { echo "::error::la feuille de style n'est pas compilée"; exit 1; }
+                BASH,
+            'docker : Télécharger les images de la base et des outils' => <<<'BASH'
+                docker compose -f compose.prod.yaml -f compose.observabilite.yaml config --images | grep '@sha256:' | sort -u > "$RUNNER_TEMP/images.txt"
+                cat "$RUNNER_TEMP/images.txt"
+                while read -r image; do
+                  for essai in 1 2 3; do
+                    docker pull --quiet "$image" && break
+                    [ "$essai" -lt 3 ] || { echo "::error::$image n'a pas pu être téléchargée en trois essais"; exit 1; }
+                    sleep 15
+                  done
+                done < "$RUNNER_TEMP/images.txt"
+                BASH,
+            'docker : Construire l\'image de production' => <<<'BASH'
+                docker build \
+                  --target production \
+                  --provenance=false \
+                  --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+                  --label "org.opencontainers.image.url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+                  --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+                  --label "org.opencontainers.image.version=sha-${GITHUB_SHA::7}" \
+                  --label "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+                  --label "org.opencontainers.image.title=symfony-junior-plus-plus-nv5" \
+                  --label "org.opencontainers.image.description=Raccourcisseur d'URL Symfony 8.2, image de production (formation)" \
+                  --label "org.opencontainers.image.vendor=$GITHUB_REPOSITORY_OWNER" \
+                  --tag nv5-prod \
+                  .
+                id="$(docker image inspect --format '{{.Id}}' nv5-prod)"
+                echo "Image construite : $id"
+                echo "id=$id" >> "$GITHUB_OUTPUT"
+                BASH,
+            'docker : Préparer la base de test' => <<<'BASH'
+                docker compose up -d --wait --wait-timeout 120 database
+                docker compose run --rm -T app php bin/console doctrine:database:create --env=test --if-not-exists
+                docker compose run --rm -T app php bin/console doctrine:migrations:migrate --env=test --no-interaction
+                BASH,
+            'docker : Repérer le cache Composer' => <<<'BASH'
+                dir=$(composer config cache-files-dir)
+                echo "dir=$dir" >> "$GITHUB_OUTPUT"
+                BASH,
+            'docker : Installer le chromedriver de la version de Chrome du runner' => <<<'BASH'
+                chrome="$(google-chrome --version)" || { echo "::error::google-chrome n'est pas installé sur ce runner : la suite e2e n'a pas de navigateur."; exit 1; }
+                echo "$chrome"
+                vendor/bin/bdi browser:google-chrome --os=linux drivers || { echo "::error::bdi n'a pas pu installer le chromedriver de $chrome (voir son message plus haut)."; exit 1; }
+                driver="$(drivers/chromedriver --version)" || { echo "::error::drivers/chromedriver ne démarre pas."; exit 1; }
+                echo "$driver"
+                chrome_major="$(printf '%s' "$chrome" | grep -oE '[0-9]+' | head -n 1)"
+                driver_major="$(printf '%s' "$driver" | grep -oE '[0-9]+' | head -n 1)"
+                [ "$chrome_major" = "$driver_major" ] || { echo "::error::Chrome $chrome_major, chromedriver $driver_major : les versions majeures diffèrent."; exit 1; }
+                BASH,
+            'docker : Exporter l\'image testée' => <<<'BASH'
+                id="$(docker image inspect --format '{{.Id}}' nv5-prod)"
+                [ "$id" = "$TESTED_ID" ] || { echo "::error::nv5-prod désigne $id, et non l'image testée $TESTED_ID"; exit 1; }
+                docker save nv5-prod | gzip -1 > "$RUNNER_TEMP/nv5-prod.tar.gz"
+                ls -lh "$RUNNER_TEMP/nv5-prod.tar.gz"
+                BASH,
+            'docker : Garder les journaux du développement' => <<<'BASH'
+                mkdir -p "$VERIF_JOURNAUX"
+                docker compose --profile app logs --no-color > "$VERIF_JOURNAUX/developpement.log"
+                BASH,
+        ], $scripts, self::CLOSED_LIST);
+    }
+
     // --- L'image publiée est l'image testée.
 
     public function testTheProductionImageIsBuiltOnceInTheDockerJob(): void
     {
-        // « docker compose build app » : la cible « dev » (DockerSetupTest).
-        $this->assertSame([
-            "docker compose -f compose.prod.yaml -f compose.observabilite.yaml config --images | grep '@sha256:' | sort -u > \"\$RUNNER_TEMP/images.txt\"",
-            'docker pull --quiet "$image" && break',
-            'docker build \\',
-            'id="$(docker image inspect --format \'{{.Id}}\' nv5-prod)"',
-            'docker compose build app',
-            'docker compose up -d --wait --wait-timeout 120 database',
-            'docker compose run --rm -T app php bin/console doctrine:database:create --env=test --if-not-exists',
-            'docker compose run --rm -T app php bin/console doctrine:migrations:migrate --env=test --no-interaction',
-            'docker compose run --rm -T app php bin/phpunit',
-            'id="$(docker image inspect --format \'{{.Id}}\' nv5-prod)"',
-            'docker save nv5-prod | gzip -1 > "$RUNNER_TEMP/nv5-prod.tar.gz"',
-            'docker compose --profile app logs --no-color > "$VERIF_JOURNAUX/developpement.log"',
-        ], $this->dockerLines('docker'), self::CLOSED_LIST);
-        $this->assertSame([], $this->dockerLines('quality'), self::CLOSED_LIST);
-
+        // Aucune autre construction : testEveryCheckRunsExactlyThisCommand et testEveryScriptOfQualityAndDockerRunsExactlyTheseLines.
         $this->runStep($this->step('docker', 'Construire l\'image de production'), ['FAKE_ID' => self::TESTED]);
         $calls = $this->dockerCalls();
         $this->assertCount(2, $calls, 'Une construction, puis la lecture de l\'identifiant.');
@@ -585,16 +663,6 @@ class CiWorkflowTest extends TestCase
         $lines = array_map(trim(...), explode("\n", implode("\n", array_column($this->job($job)['steps'], 'run'))));
 
         return array_values(array_filter($lines, static fn (string $line): bool => '' !== $line && !str_starts_with($line, '#')));
-    }
-
-    /**
-     * Les lignes qui appellent docker.
-     *
-     * @return list<string>
-     */
-    private function dockerLines(string $job): array
-    {
-        return array_values(preg_grep('/\bdocker\b/', $this->commandLines($job)) ?: []);
     }
 
     // --- Exécuter un morceau de script avec de faux « docker » et « git ».
