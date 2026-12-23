@@ -177,6 +177,37 @@ class ProtectedSpanExporterTest extends TestCase
         $this->assertCount(1, $this->logs->records);
     }
 
+    public function testTheWarningNamesTheCauseWithoutItsMessage(): void
+    {
+        $exporter = $this->exporterTo('http://127.0.0.1:'.$this->startCollector(404));
+        $exporter->export($this->spans())->await();
+        $this->assertStringContainsString('impossible (HTTP 404)', $this->logs->records[0]['message']);
+
+        // Personne n'écoute sur ce port. Le message de l'erreur cite l'adresse, qui peut porter un mot de passe.
+        $exporter = $this->exporterTo('http://utilisateur:motdepasse@127.0.0.1:1');
+        $exporter->export($this->spans())->await();
+        $this->assertStringContainsString('impossible (TransportException)', $this->logs->records[1]['message']);
+        $this->assertStringNotContainsString('motdepasse', $this->logs->records[1]['message']);
+
+        new ProtectedSpanExporter($this->inner(static fn (): FutureInterface => throw new \DomainException('détail interne')), new MockClock())->export([])->await();
+        $this->assertStringContainsString('impossible (DomainException)', $this->logs->records[2]['message']);
+        $this->assertStringNotContainsString('détail interne', $this->logs->records[2]['message']);
+    }
+
+    public function testAPartialRefusalDoesNotOpenThePause(): void
+    {
+        $exporter = $this->exporterTo('http://127.0.0.1:'.$this->startCollector('partiel'));
+
+        for ($i = 0; $i < 3; ++$i) {
+            $this->assertFalse($exporter->export($this->spans())->await());
+            $this->assertStringStartsWith('POST /v1/traces ', $this->nextRequest(), 'La collecte répond : on continue à lui envoyer les traces.');
+        }
+
+        $this->assertCount(1, $this->logs->records, 'Une ligne au plus par période de 30 secondes, pas une par requête du site.');
+        $this->assertStringContainsString('La collecte a répondu mais refusé 1 span', $this->logs->records[0]['message']);
+        $this->assertStringNotContainsString('impossible', $this->logs->records[0]['message']);
+    }
+
     /**
      * @param \Closure(): FutureInterface<bool> $export
      *
@@ -234,9 +265,9 @@ class ProtectedSpanExporterTest extends TestCase
     /**
      * @return int le port de la fausse collecte
      */
-    private function startCollector(int $status): int
+    private function startCollector(int|string $mode): int
     {
-        $collector = proc_open([\PHP_BINARY, __DIR__.'/collector.php', (string) $status], [1 => ['pipe', 'w']], $pipes);
+        $collector = proc_open([\PHP_BINARY, __DIR__.'/collector.php', (string) $mode], [1 => ['pipe', 'w']], $pipes);
         $this->assertIsResource($collector);
         $this->collector = $collector;
         $this->output = $pipes[1];
