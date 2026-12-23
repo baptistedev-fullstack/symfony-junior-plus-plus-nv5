@@ -24,7 +24,7 @@ name: junior-plus-plus-nv5-prod
 x-environnement: &environnement
   APP_SECRET: "${APP_SECRET:?APP_SECRET est obligatoire : au moins 32 octets tirés au hasard, par exemple openssl rand -hex 32}"
   DATABASE_URL: "${PROD_DATABASE_URL:-postgresql://app:${POSTGRES_PASSWORD}@database:5432/app?serverVersion=16&charset=utf8}"
-  APP_CACHE_DSN: "${PROD_APP_CACHE_DSN:-pgsql:host=database;port=5432;dbname=app;user=app;password=${POSTGRES_PASSWORD}}"
+  APP_CACHE_DSN: "${PROD_APP_CACHE_DSN:-pgsql:host=database;port=5432;dbname=app;user=app;sslmode=prefer;password=${POSTGRES_PASSWORD}}"
   DEFAULT_URI: "${SITE_URL:-http://127.0.0.1:${APP_PORT:-8080}}"
   # Sans valeur : absente du conteneur tant qu'elle n'est pas définie dans l'environnement de la machine.
   PGPASSWORD:

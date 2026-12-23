@@ -106,6 +106,9 @@ verifier_sans() {
 
 # Les conteneurs lancés par « docker run » portent ce préfixe : le nettoyage les retrouve.
 prefixe_run="nv5verif-$$"
+# Le nom ne sert pas à retrouver les conteneurs : « --filter name= » cherche une sous-chaîne (le lancement 123 verrait ceux du lancement 1234).
+# Une étiquette à la valeur exacte, propre au lancement (le projet est unique, le numéro de processus s'y ajoute), les désigne.
+etiquette_run="nv5-verif-lancement=$projet-$$"
 
 dc() {
   docker compose -p "$projet" -f compose.prod.yaml "$@" < /dev/null
@@ -127,11 +130,11 @@ restes() {
     docker volume ls --filter "$filtre" --format 'volume {{.Name}}' || return 1
     docker network ls --filter "$filtre" --format 'réseau {{.Name}}' || return 1
   done
-  docker ps -a --filter "name=$prefixe_run" --format 'conteneur {{.Names}}' || return 1
+  docker ps -a --filter "label=$etiquette_run" --format 'conteneur {{.Names}}' || return 1
 }
 
 supprimer_projets() {
-  docker ps -aq --filter "name=$prefixe_run" | while read -r conteneur; do docker rm -f "$conteneur" > /dev/null 2>&1; done
+  docker ps -aq --filter "label=$etiquette_run" | while read -r conteneur; do docker rm -f "$conteneur" > /dev/null 2>&1; done
   for projet_a_supprimer in "$projet" "$projet_mdp"; do
     docker compose -p "$projet_a_supprimer" -f compose.prod.yaml unpause > /dev/null 2>&1 < /dev/null
     docker compose -p "$projet_a_supprimer" -f compose.prod.yaml down -v --remove-orphans > "$dossier/arret" 2>&1 < /dev/null \
@@ -146,6 +149,13 @@ nettoyer() {
   exec >&3 2>&3
   trap '' INT TERM HUP
   trap - EXIT
+  # Aucune garde de « borne » ne survit au script (elle tuerait, à l'échéance, un processus qui aurait repris son numéro).
+  if [ -f "$dossier/gardes" ]; then
+    while read -r garde; do
+      pkill -P "$garde" 2> /dev/null
+      kill "$garde" 2> /dev/null
+    done < "$dossier/gardes"
+  fi
   if [ "$demarre" = oui ]; then
     if [ "$code" -ne 0 ]; then
       echo "--- journaux du site (dernières lignes)" >&2
@@ -206,6 +216,8 @@ borne() {
   borne_pid=$!
   ( sleep "$limite"; pkill -P "$borne_pid" 2> /dev/null; kill "$borne_pid" 2> /dev/null; touch "$dossier/borne-$borne_pid" ) &
   borne_garde=$!
+  # Les gardes sont listées dans un fichier (borne peut tourner dans un « $(...) ») : « nettoyer » tue celles qui restent.
+  echo "$borne_garde" >> "$dossier/gardes"
   wait "$borne_pid"
   borne_code=$?
   pkill -P "$borne_garde" 2> /dev/null
@@ -215,6 +227,11 @@ borne() {
     return 124
   fi
   return "$borne_code"
+}
+
+# Après une commande bornée : apres_borne <code> <description> <secondes>. Le dépassement est nommé.
+apres_borne() {
+  [ "$1" -ne 124 ] || echec "$2 a dépassé $3 secondes (interrompu)."
 }
 
 sql() {
@@ -320,7 +337,7 @@ compter_depreciations() {
 # run_image <arguments de docker run> : « docker run » sans Compose ; la sortie va dans $sortie, le code dans $code_run.
 run_image() {
   nom="$prefixe_run-$(aleatoire 4)"
-  sortie="$(docker run --rm --name "$nom" "$@" 2>&1 < /dev/null)"
+  sortie="$(docker run --rm --name "$nom" --label "$etiquette_run" "$@" 2>&1 < /dev/null)"
   code_run=$?
 }
 
@@ -406,14 +423,14 @@ if etape_jouee 3; then
   echo "== 3. Démarrage avec les seules variables documentées, migration =="
   debut=$SECONDS
   demarre=oui
-  borne 240 dc up -d > "$dossier/up" 2>&1 || { cat "$dossier/up" >&2; echec "docker compose up a échoué (ou dépassé 240 secondes)."; }
+  borne 240 dc up -d > "$dossier/up" 2>&1 || { code_borne=$?; cat "$dossier/up" >&2; apres_borne "$code_borne" "docker compose up" 240; echec "docker compose up a échoué (code $code_borne)."; }
   attendre_sain dc app 120
   echo "OK : app est sain"
   verifier "la migration s'est terminée sans erreur (code de sortie de « migrate »)" 0 "$(docker inspect -f '{{.State.ExitCode}}' "$(dc ps -a -q migrate)")"
   attendus="$(ls src/Migrations/Version*.php | wc -l | tr -d ' ')"
   verifier "migrations enregistrées" "$attendus" "$(sql 'SELECT count(*) FROM doctrine_migration_versions')"
   verifier "tables sessions et cache_items créées par la migration" "2" "$(sql "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('sessions', 'cache_items')")"
-  borne 120 dc run --rm --no-deps migrate > "$dossier/migration2" 2>&1 || { cat "$dossier/migration2" >&2; echec "la migration relancée a échoué (ou dépassé 120 secondes)."; }
+  borne 120 dc run --rm --no-deps migrate > "$dossier/migration2" 2>&1 || { code_borne=$?; cat "$dossier/migration2" >&2; apres_borne "$code_borne" "la migration relancée" 120; echec "la migration relancée a échoué (code $code_borne)."; }
   verifier_contient "migration relancée : rien à faire" "Already at the latest version" "$(cat "$dossier/migration2")"
   verifier "migrations enregistrées après la relance" "$attendus" "$(sql 'SELECT count(*) FROM doctrine_migration_versions')"
   get "$dossier/jar0" /sante/vivant
@@ -491,7 +508,7 @@ if etape_jouee 5; then
   avant="$(dc ps -q app)"
   dc rm -sf app > "$dossier/rm" 2>&1 || { cat "$dossier/rm" >&2; echec "docker compose rm a échoué."; }
   verifier "le conteneur « app » est supprimé" "" "$(dc ps -aq app)"
-  SYMFONY_TRUSTED_PROXIES=private_ranges borne 240 dc up -d app > "$dossier/up" 2>&1 || { cat "$dossier/up" >&2; echec "docker compose up app a échoué (ou dépassé 240 secondes)."; }
+  SYMFONY_TRUSTED_PROXIES=private_ranges borne 240 dc up -d app > "$dossier/up" 2>&1 || { code_borne=$?; cat "$dossier/up" >&2; apres_borne "$code_borne" "docker compose up app" 240; echec "docker compose up app a échoué (code $code_borne)."; }
   attendre_sain dc app 120
   verifier "avec SYMFONY_TRUSTED_PROXIES donnée au démarrage, X-Forwarded-Proto est suivi" "https://127.0.0.1:$APP_PORT/connexion" \
     "$(curl --silent --max-time 15 --dump-header /dev/stdout --output /dev/null --header 'X-Forwarded-Proto: https' "$site/liens" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p')"
@@ -517,7 +534,7 @@ if etape_jouee 6; then
     || echec "docker inspect du conteneur « app » a échoué."
   port_essai="$(port_libre)" || echec "aucun port libre entre 18000 et 18999."
   nom_essai="$prefixe_run-essai"
-  docker run -d --user 0 --name "$nom_essai" --network "${projet}_default" --env-file "$dossier/env-essai" \
+  docker run -d --user 0 --name "$nom_essai" --label "$etiquette_run" --network "${projet}_default" --env-file "$dossier/env-essai" \
     -p "127.0.0.1:$port_essai:8080" "$image" > "$dossier/essai" 2>&1 || { cat "$dossier/essai" >&2; echec "le conteneur d'essai (root, sans lecture seule) n'a pas démarré."; }
   site_principal="$site"
   site="http://127.0.0.1:$port_essai"
@@ -596,7 +613,9 @@ if etape_jouee 8; then
   #    donne une erreur 500, et un morceau du mot de passe est dans le journal.
   mdp="abc;MORCEAUSECRET$suffixe"
   mdp_env=()
+  # Le refus donne un code non nul : seul le dépassement de la borne (124) est une erreur du script.
   borne 240 dc_mdp up -d > "$dossier/up8a" 2>&1
+  apres_borne $? "docker compose up (mot de passe avec « ; »)" 240
   sleep 3
   sortie="$(dc_mdp logs --no-color 2>&1)"
   verifier_contient "POSTGRES_PASSWORD avec « ; » : le message dit quoi faire" "PGPASSWORD" "$sortie"
@@ -612,6 +631,7 @@ if etape_jouee 8; then
   # Sans encodage : le conteneur refuse de démarrer et dit quoi faire.
   sortie="$(borne 120 dc_mdp run --rm --no-deps migrate 2>&1)"
   code_run=$?
+  apres_borne "$code_run" "migrate (DATABASE_URL non encodée)" 120
   verifier "DATABASE_URL non encodée : code de sortie de « migrate »" 1 "$code_run"
   verifier_contient "DATABASE_URL non encodée : le message dit quoi faire" "Un caractère spécial du mot de passe doit être encodé, par exemple %40 pour @." "$sortie"
   verifier_sans "DATABASE_URL non encodée : le mot de passe n'est pas répété" "$mdp" "$sortie"
@@ -621,7 +641,7 @@ if etape_jouee 8; then
   site_principal="$site"
   site="http://127.0.0.1:$port_mdp"
   mdp_env=("APP_PORT=$port_mdp" "PROD_DATABASE_URL=postgresql://app:$mdp_url@database:5432/app?serverVersion=16&charset=utf8" "PROD_APP_CACHE_DSN=pgsql:host=database;port=5432;dbname=app;user=app" "PGPASSWORD=$mdp")
-  borne 240 dc_mdp up -d > "$dossier/up" 2>&1 || { sed "s/$mdp//g" "$dossier/up" >&2; echec "le projet au mot de passe spécial n'a pas démarré."; }
+  borne 240 dc_mdp up -d > "$dossier/up" 2>&1 || { code_borne=$?; sed "s/$mdp//g" "$dossier/up" >&2; apres_borne "$code_borne" "docker compose up (mot de passe spécial)" 240; echec "le projet au mot de passe spécial n'a pas démarré (code $code_borne)."; }
   attendre_sain dc_mdp app 120
   echo "OK : app démarre avec un mot de passe de base contenant @ ; %"
   verifier "migration terminée avec ce mot de passe" 0 "$(docker inspect -f '{{.State.ExitCode}}' "$(dc_mdp ps -a -q migrate)")"
@@ -713,7 +733,7 @@ if etape_jouee 10; then
   [ -n "$(dc ps -q app)" ] || echec "l'étape 10 demande l'étape 3 (le projet n'est pas démarré)."
   # a. Proxy de confiance (les sous-réseaux privés, dont celui de Docker) : X-Forwarded-For fait foi.
   SITE_URL=https://court.example SYMFONY_TRUSTED_PROXIES=private_ranges borne 240 dc up -d --force-recreate app > "$dossier/up" 2>&1 \
-    || { cat "$dossier/up" >&2; echec "docker compose up app a échoué."; }
+    || { code_borne=$?; cat "$dossier/up" >&2; apres_borne "$code_borne" "docker compose up app" 240; echec "docker compose up app a échoué (code $code_borne)."; }
   attendre_sain dc app 120
   for essai in 1 2 3 4 5; do
     tentative_proxy "proxy-a@example.com" 203.0.113.7
@@ -726,7 +746,7 @@ if etape_jouee 10; then
   verifier_sans "proxy de confiance : le visiteur B (autre adresse, même email) n'est pas refusé" "Trop de tentatives" "$(cat "$dossier/corps")"
   # b. Une adresse qui n'est pas de confiance (le proxy déclaré n'est pas celui qui parle) : X-Forwarded-For est ignoré.
   SITE_URL=https://court.example SYMFONY_TRUSTED_PROXIES=203.0.113.1 borne 240 dc up -d --force-recreate app > "$dossier/up" 2>&1 \
-    || { cat "$dossier/up" >&2; echec "docker compose up app a échoué."; }
+    || { code_borne=$?; cat "$dossier/up" >&2; apres_borne "$code_borne" "docker compose up app" 240; echec "docker compose up app a échoué (code $code_borne)."; }
   attendre_sain dc app 120
   for essai in 1 2 3 4 5; do
     tentative_proxy "proxy-b@example.com" 203.0.113.7

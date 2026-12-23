@@ -124,6 +124,7 @@ class VerifyEnvironmentTest extends TestCase
         yield 'DEFAULT_URI en espaces' => ['DEFAULT_URI', '   '];
         yield 'DEFAULT_URI sans schéma' => ['DEFAULT_URI', 'court.example'];
         yield 'DEFAULT_URI avec une espace devant' => ['DEFAULT_URI', ' https://court.example'];
+        yield 'DEFAULT_URI avec un saut de ligne final' => ['DEFAULT_URI', "https://court.example\n"];
         yield 'DEFAULT_URI ftp' => ['DEFAULT_URI', 'ftp://court.example'];
         yield 'DATABASE_URL mysql' => ['DATABASE_URL', 'mysql://app:x@database:3306/app'];
         yield 'DATABASE_URL sqlite' => ['DATABASE_URL', 'sqlite:///var/data.db'];
@@ -285,6 +286,9 @@ class VerifyEnvironmentTest extends TestCase
         yield 'rien après pgsql:' => ['pgsql:', 1];
         yield 'seulement une espace' => ['pgsql: ', 1];
         yield 'valeur vide' => ['pgsql:host=;dbname=app', 1];
+        yield 'mot de passe suivi de sslmode (le DSN par défaut le contient)' => ['pgsql:host=database;port=5432;dbname=app;user=app;sslmode=prefer;password=abc;sslmode=disable', 1];
+        yield 'valeur qui finit par un saut de ligne' => ["pgsql:host=database;dbname=app;user=app\n", 1];
+        yield 'valeur du milieu qui finit par un saut de ligne' => ["pgsql:host=database\n;dbname=app", 1];
     }
 
     #[DataProvider('cacheDsns')]

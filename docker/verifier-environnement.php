@@ -39,7 +39,7 @@ function valeur(string $nom): ?string
 /** La raison pour laquelle l'adresse de la base ne s'analyse pas, ou null si elle s'analyse. */
 function probleme_adresse_de_base(string $adresse): ?string
 {
-    if (1 !== preg_match('~^[a-z][a-z0-9+.-]*://([^/?#]*)(.*)$~is', $adresse, $morceaux)) {
+    if (1 !== preg_match('~^[a-z][a-z0-9+.-]*://([^/?#]*)(.*)\z~is', $adresse, $morceaux)) {
         return 'ce n\'est pas une adresse de la forme postgresql://utilisateur:motdepasse@serveur:5432/base. '.CONSEIL_MOT_DE_PASSE;
     }
     [, $autorite, $reste] = $morceaux;
@@ -53,11 +53,11 @@ function probleme_adresse_de_base(string $adresse): ?string
 
     // Les caractères permis dans un identifiant (RFC 3986) : « @ », « / », « ? » et « # » doivent être écrits « %40 », « %2F »…
     // Le premier « : » sépare l'utilisateur du mot de passe ; un « % » doit être suivi de deux chiffres hexadécimaux.
-    if (1 !== preg_match('/^(?:[A-Za-z0-9._~!$&\'()*+,;=:-]|%[0-9A-Fa-f]{2})*$/', $identifiants) || str_contains($reste, '@')) {
+    if (1 !== preg_match('/^(?:[A-Za-z0-9._~!$&\'()*+,;=:-]|%[0-9A-Fa-f]{2})*\z/', $identifiants) || str_contains($reste, '@')) {
         return 'l\'utilisateur ou le mot de passe contient un caractère qui doit être encodé. '.CONSEIL_MOT_DE_PASSE;
     }
 
-    if (1 !== preg_match('/^(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::([0-9]+))?$/', $serveur, $hote)) {
+    if (1 !== preg_match('/^(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::([0-9]+))?\z/', $serveur, $hote)) {
         return 'le serveur ou le port n\'est pas valable. '.CONSEIL_MOT_DE_PASSE;
     }
     if (isset($hote[1]) && ((int) $hote[1] < 1 || (int) $hote[1] > 65535)) {
@@ -75,7 +75,7 @@ function probleme_dsn_du_cache(string $dsn): ?string
     }
     $vus = [];
     foreach (explode(';', substr($dsn, \strlen('pgsql:'))) as $segment) {
-        if (1 !== preg_match('/^(host|port|dbname|user|password|sslmode)=[^\s\'\\\\]+$/', $segment, $morceaux)) {
+        if (1 !== preg_match('/^(host|port|dbname|user|password|sslmode)=[^\s\'\\\\]+\z/', $segment, $morceaux)) {
             return 'n\'est pas un DSN « pgsql: » valable : ce doit être une suite de « nom=valeur » séparés par « ; » (noms permis : host, port, dbname, user, password, sslmode ; valeurs sans espace, '
                 .'apostrophe ni barre oblique inverse). Un « ; » dans le mot de passe coupe le DSN : '.CONSEIL_CACHE;
         }
@@ -119,14 +119,14 @@ if (null !== $cache && null !== ($raison = probleme_dsn_du_cache($cache))) {
 }
 
 $adresse_publique = valeur('DEFAULT_URI');
-if (null !== $adresse_publique && 1 !== preg_match('~^https?://\S+$~i', $adresse_publique)) {
+if (null !== $adresse_publique && 1 !== preg_match('~^https?://\S+\z~i', $adresse_publique)) {
     $problemes['DEFAULT_URI'] = 'doit être l\'adresse publique du site, commençant par http:// ou https://, sans espace.';
 }
 
 // Les proxys de confiance : une liste séparée par des virgules ; les éléments vides ne comptent pas.
 $proxys = array_values(array_filter(array_map('trim', explode(',', getenv('SYMFONY_TRUSTED_PROXIES') ?: '')), static fn (string $proxy): bool => '' !== $proxy));
 foreach ($proxys as $proxy) {
-    if (1 === preg_match('~/\s*0+$~', $proxy)) {
+    if (1 === preg_match('~/\s*0+\z~', $proxy)) {
         $problemes['SYMFONY_TRUSTED_PROXIES'] = 'contient un sous-réseau « /0 » : toutes les adresses seraient de confiance, et n\'importe quel visiteur choisirait son adresse IP '
             .'par X-Forwarded-For. Donnez l\'adresse ou le sous-réseau exact du proxy (par exemple 172.18.0.0/16).';
         break;
