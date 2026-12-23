@@ -11,7 +11,12 @@
 #   IMAGE              l'image à lancer (par défaut, la dernière publiée) ;
 #   APP_PORT           le port du site sur 127.0.0.1 (8080 par défaut) ;
 #   SITE_URL           l'adresse publique du site, sans barre finale (http://127.0.0.1:8080 par défaut) ;
-#   PGPASSWORD, SYMFONY_TRUSTED_PROXIES, FRANKENPHP_CONFIG : facultatives (FRANKENPHP_CONFIG vaut « worker ./public/index.php » si elle est absente).
+#   SYMFONY_TRUSTED_PROXIES  OBLIGATOIRE derrière un proxy : avec SITE_URL en https, le conteneur refuse de démarrer sans elle. L'image ne
+#                      parle que HTTP, le proxy fait le HTTPS. Sans elle, Symfony voit l'adresse du proxy pour tous les visiteurs : la limite
+#                      de tentatives de connexion par adresse IP devient commune à tous, et le cookie de session est posé sans « Secure ».
+#                      Donnez l'adresse ou le sous-réseau exact du proxy, JAMAIS une valeur large comme 0.0.0.0/0 (n'importe qui pourrait alors
+#                      choisir son adresse IP par X-Forwarded-For). Le proxy doit REMPLACER les en-têtes X-Forwarded-* reçus du visiteur ;
+#   PGPASSWORD, FRANKENPHP_CONFIG : facultatives (FRANKENPHP_CONFIG vaut « worker ./public/index.php » si elle est absente).
 # Les variables DATABASE_URL, APP_CACHE_DSN et DEFAULT_URI de l'image ne portent pas ce nom ici (PROD_… et SITE_URL) : Compose lit le
 # fichier .env du dépôt, qui contient celles du développement, et les aurait prises pour des valeurs de production.
 name: junior-plus-plus-nv5-prod

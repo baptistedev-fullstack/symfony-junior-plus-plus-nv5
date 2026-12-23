@@ -6,7 +6,10 @@
 //   - APP_SECRET, DATABASE_URL, APP_CACHE_DSN ou DEFAULT_URI est vide ou absent ;
 //   - APP_SECRET vaut une valeur écrite dans le dépôt (publique) ou fait moins de 32 octets ;
 //   - DATABASE_URL ne s'analyse pas : le plus souvent, un caractère spécial du mot de passe n'est pas encodé ;
-//   - APP_CACHE_DSN ne commence pas par « pgsql: » (le seul format que cache.default_provider accepte pour PostgreSQL).
+//   - APP_CACHE_DSN ne commence pas par « pgsql: » (le seul format que cache.default_provider accepte pour PostgreSQL) ;
+//   - DEFAULT_URI est en https et SYMFONY_TRUSTED_PROXIES est vide : l'image ne parle que HTTP, donc un site en https est derrière un proxy.
+//     Non déclaré, Symfony verrait l'adresse du proxy pour tous les visiteurs : une seule limite de connexion par adresse IP pour tous,
+//     et un cookie de session sans « Secure ».
 // Aucune valeur n'est jamais écrite dans un message : ni le secret, ni le mot de passe de la base.
 // Ce fichier n'a besoin ni de Composer ni de Symfony : il tourne avant eux.
 
@@ -82,6 +85,12 @@ if (null !== $base && null !== ($raison = probleme_adresse_de_base($base))) {
 $cache = valeur('APP_CACHE_DSN');
 if (null !== $cache && !str_starts_with($cache, 'pgsql:')) {
     $problemes['APP_CACHE_DSN'] = 'doit commencer par « pgsql: » (par exemple pgsql:host=database;port=5432;dbname=app;user=app;password=…).';
+}
+
+$adresse_publique = valeur('DEFAULT_URI');
+if (null !== $adresse_publique && 1 === preg_match('~^https://~i', $adresse_publique) && '' === trim(getenv('SYMFONY_TRUSTED_PROXIES') ?: '')) {
+    $problemes['SYMFONY_TRUSTED_PROXIES'] = 'est vide alors que DEFAULT_URI est en https : un proxy est devant le conteneur, et Symfony doit le savoir. '
+        .'Donnez l\'adresse ou le sous-réseau exact du proxy (par exemple 172.18.0.0/16), jamais une valeur large comme 0.0.0.0/0.';
 }
 
 if ([] !== $problemes) {

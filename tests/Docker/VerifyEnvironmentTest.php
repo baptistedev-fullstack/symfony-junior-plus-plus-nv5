@@ -26,7 +26,8 @@ class VerifyEnvironmentTest extends TestCase
             'APP_SECRET' => self::GOOD_SECRET,
             'DATABASE_URL' => 'postgresql://app:mot-de-passe@database:5432/app?serverVersion=16&charset=utf8',
             'APP_CACHE_DSN' => 'pgsql:host=database;port=5432;dbname=app;user=app;password=mot-de-passe',
-            'DEFAULT_URI' => 'https://court.example',
+            'DEFAULT_URI' => 'http://court.example',
+            'SYMFONY_TRUSTED_PROXIES' => false,
             ...$environment,
         ]);
         $process->run();
@@ -62,6 +63,34 @@ class VerifyEnvironmentTest extends TestCase
             $this->assertSame(1, $code);
             $this->assertStringContainsString($name, $error);
             $this->assertStringContainsString('vide', $error);
+        }
+    }
+
+    /**
+     * @return iterable<string, array{string, string|false, int}>
+     */
+    public static function proxies(): iterable
+    {
+        yield 'http sans proxy' => ['http://court.example', false, 0];
+        yield 'https sans proxy' => ['https://court.example', false, 1];
+        yield 'https, proxy vide' => ['https://court.example', '', 1];
+        yield 'https, proxy en espaces' => ['https://court.example', '  ', 1];
+        yield 'HTTPS en majuscules sans proxy' => ['HTTPS://court.example', false, 1];
+        yield 'https avec un sous-réseau' => ['https://court.example', '172.18.0.0/16', 0];
+        yield 'https avec une adresse' => ['https://court.example', '10.0.0.5', 0];
+        yield 'http avec un proxy' => ['http://court.example', '10.0.0.5', 0];
+    }
+
+    #[DataProvider('proxies')]
+    public function testAnHttpsSiteNeedsDeclaredProxies(string $uri, string|false $proxies, int $expected): void
+    {
+        [$code, $error] = $this->verify(['DEFAULT_URI' => $uri, 'SYMFONY_TRUSTED_PROXIES' => $proxies]);
+
+        $this->assertSame($expected, $code, $error);
+        if (1 === $expected) {
+            $this->assertStringContainsString('SYMFONY_TRUSTED_PROXIES', $error);
+            $this->assertStringContainsString('adresse ou le sous-réseau exact du proxy', $error);
+            $this->assertStringContainsString('https', $error);
         }
     }
 

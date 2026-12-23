@@ -19,12 +19,15 @@
 #   8. un mot de passe de base avec « @ », « ; » et « % » : refus expliqué si DATABASE_URL n'est pas encodée, démarrage si elle l'est ;
 #   9. base arrêtée, puis vraiment redémarrée (docker compose restart database), toujours en mode worker : « vivant » reste 200,
 #      « prêt » passe à 503, puis 60 redirections à 8 de front sont toutes en 302, sans redémarrer « app ».
+#  10. derrière un proxy (DEFAULT_URI en https) : refus de démarrer sans SYMFONY_TRUSTED_PROXIES (étape 2) ; avec un proxy de confiance, le
+#      cookie de session est Secure et la limite de connexion distingue deux visiteurs (X-Forwarded-For) ; la même requête venue d'une
+#      adresse qui n'est pas de confiance ne choisit pas son adresse IP : les deux visiteurs partagent une seule limite.
 #
 # Chaque contrôle est affiché. Le premier écart arrête le script (code 1) avec la valeur attendue et la valeur reçue. À la fin, même après
 # un échec ou Ctrl+C, il supprime ses conteneurs, ses volumes et ses réseaux, puis vérifie qu'il n'en reste rien.
 #
 # Variables : VERIF_PROJET (junior-plus-plus-nv5-verif, éventuellement suivi de -[a-z0-9]+), VERIF_ETAPES (les étapes à jouer, par exemple
-# « 1 2 » ; toutes par défaut ; les étapes 4 à 9 demandent la 3), VERIF_GARDER=1 (ne supprime rien, pour enquêter).
+# « 1 2 » ; toutes par défaut ; les étapes 4 à 10 demandent la 3), VERIF_GARDER=1 (ne supprime rien, pour enquêter).
 # Compatible bash 3.2 (macOS) et bash 5. Demande docker compose 2.24 ou plus, curl, awk, od, openssl.
 set -u
 # Copie de la sortie d'erreur d'origine : le nettoyage y écrit même si un signal tombe pendant une commande redirigée.
@@ -36,7 +39,7 @@ cd "$(dirname "$0")/.." || exit 1
 image="${1:-}"
 projet="${VERIF_PROJET:-junior-plus-plus-nv5-verif}"
 projet_mdp="$projet-mdp"
-etapes="${VERIF_ETAPES:-1 2 3 4 5 6 7 8 9}"
+etapes="${VERIF_ETAPES:-1 2 3 4 5 6 7 8 9 10}"
 
 if [ -z "$image" ]; then
   echo "Usage : bash tests/verifier-image.sh <image>" >&2
@@ -49,8 +52,8 @@ if ! [[ "$projet" =~ ^junior-plus-plus-nv5-verif(-[a-z0-9]+)?$ ]]; then
 fi
 for etape in $etapes; do
   case "$etape" in
-    [1-9]) ;;
-    *) echo "ÉCHEC : VERIF_ETAPES ne contient que des numéros de 1 à 9, reçu « $etapes »." >&2; exit 1 ;;
+    [1-9] | 10) ;;
+    *) echo "ÉCHEC : VERIF_ETAPES ne contient que des numéros de 1 à 10, reçu « $etapes »." >&2; exit 1 ;;
   esac
 done
 
@@ -257,6 +260,23 @@ connecter() {
   statut="$statut_connexion"
 }
 
+# Un échec de connexion venu « derrière un proxy » : tentative_proxy <email> <adresse du visiteur dans X-Forwarded-For>.
+# Le cookie de session posé par la réponse est renvoyé à la main (curl ne rend pas un cookie Secure sur une connexion http).
+# Résultat : $cookie_pose (l'en-tête Set-Cookie de la réponse au formulaire), et la page de connexion qui suit dans le fichier « corps ».
+tentative_proxy() {
+  rm -f "$dossier/corps"
+  curl --silent --max-time 15 --header 'X-Forwarded-Proto: https' --header "X-Forwarded-For: $2" --output "$dossier/corps" "$site/connexion" \
+    || echec "GET /connexion derrière un proxy : curl a échoué."
+  jeton="$(champ _csrf_token)"
+  [ -n "$jeton" ] || echec "le jeton de la page de connexion est introuvable."
+  curl --silent --max-time 15 --header 'X-Forwarded-Proto: https' --header "X-Forwarded-For: $2" --header "Origin: $site" \
+    --dump-header "$dossier/entetes" --output /dev/null --data-urlencode "_username=$1" --data-urlencode "_password=mauvais" \
+    --data-urlencode "_csrf_token=$jeton" "$site/connexion" || echec "POST /connexion derrière un proxy : curl a échoué."
+  cookie_pose="$(entete Set-Cookie)"
+  curl --silent --max-time 15 --header 'X-Forwarded-Proto: https' --header "X-Forwarded-For: $2" --header "Cookie: ${cookie_pose%%;*}" \
+    --output "$dossier/corps" "$site/connexion" || echec "GET /connexion derrière un proxy : curl a échoué."
+}
+
 # run_image <arguments de docker run> : « docker run » sans Compose ; la sortie va dans $sortie, le code dans $code_run.
 run_image() {
   nom="$prefixe_run-$(aleatoire 4)"
@@ -312,6 +332,13 @@ if etape_jouee 2; then
   verifier "avec la valeur du dépôt : code de sortie" 1 "$code_run"
   verifier_contient "avec la valeur du dépôt : message" "dépôt" "$sortie"
   verifier_sans "avec la valeur du dépôt : la valeur n'est pas répétée" "$valeur_du_depot" "$sortie"
+  run_image -e "APP_SECRET=$APP_SECRET" -e "DATABASE_URL=postgresql://app:motdepasse@database:5432/app" \
+    -e "APP_CACHE_DSN=pgsql:host=database;dbname=app" -e "DEFAULT_URI=https://court.example" "$image" php -v
+  verifier "DEFAULT_URI en https sans SYMFONY_TRUSTED_PROXIES : code de sortie" 1 "$code_run"
+  verifier_contient "DEFAULT_URI en https sans proxy déclaré : message" "adresse ou le sous-réseau exact du proxy" "$sortie"
+  run_image -e "APP_SECRET=$APP_SECRET" -e "DATABASE_URL=postgresql://app:motdepasse@database:5432/app" -e "SYMFONY_TRUSTED_PROXIES=10.0.0.0/8" \
+    -e "APP_CACHE_DSN=pgsql:host=database;dbname=app" -e "DEFAULT_URI=https://court.example" "$image" php -r 'echo "ok";'
+  verifier "DEFAULT_URI en https avec un proxy déclaré : démarre" "ok" "$sortie"
   # Le contrôle : avec une bonne valeur, la même commande démarre (le refus venait donc bien du secret).
   run_image -e "APP_SECRET=$APP_SECRET" -e "DATABASE_URL=postgresql://app:motdepasse@database:5432/app" \
     -e "APP_CACHE_DSN=pgsql:host=database;dbname=app" -e "DEFAULT_URI=http://127.0.0.1:8080" "$image" php -r 'echo "php lancé par l entrée";'
@@ -562,8 +589,39 @@ if etape_jouee 9; then
   fin_phase "9 base arrêtée et redémarrée" "$debut"
 fi
 
+# ---------------------------------------------------------------------------------------------------------- 10
+if etape_jouee 10; then
+  echo "== 10. Derrière un proxy : cookie Secure, adresse du visiteur =="
+  debut=$SECONDS
+  [ -n "$(dc ps -q app)" ] || echec "l'étape 10 demande l'étape 3 (le projet n'est pas démarré)."
+  # a. Proxy de confiance (les sous-réseaux privés, dont celui de Docker) : X-Forwarded-For fait foi.
+  SITE_URL=https://court.example SYMFONY_TRUSTED_PROXIES=private_ranges dc up -d --force-recreate app > "$dossier/up" 2>&1 \
+    || { cat "$dossier/up" >&2; echec "docker compose up app a échoué."; }
+  attendre_sain dc app 120
+  for essai in 1 2 3 4 5; do
+    tentative_proxy "proxy-a@example.com" 203.0.113.7
+  done
+  verifier_contient "proxy de confiance : le cookie de session est Secure" "; secure" "$(printf '%s' "$cookie_pose" | tr '[:upper:]' '[:lower:]')"
+  verifier_sans "proxy de confiance : cinq échecs du visiteur A, pas encore de refus" "Trop de tentatives" "$(cat "$dossier/corps")"
+  tentative_proxy "proxy-a@example.com" 203.0.113.7
+  verifier_contient "proxy de confiance : le visiteur A est refusé au sixième essai" "Trop de tentatives de connexion échouées" "$(cat "$dossier/corps")"
+  tentative_proxy "proxy-a@example.com" 203.0.113.8
+  verifier_sans "proxy de confiance : le visiteur B (autre adresse, même email) n'est pas refusé" "Trop de tentatives" "$(cat "$dossier/corps")"
+  # b. Une adresse qui n'est pas de confiance (le proxy déclaré n'est pas celui qui parle) : X-Forwarded-For est ignoré.
+  SITE_URL=https://court.example SYMFONY_TRUSTED_PROXIES=203.0.113.1 dc up -d --force-recreate app > "$dossier/up" 2>&1 \
+    || { cat "$dossier/up" >&2; echec "docker compose up app a échoué."; }
+  attendre_sain dc app 120
+  for essai in 1 2 3 4 5; do
+    tentative_proxy "proxy-b@example.com" 203.0.113.7
+  done
+  verifier_sans "sans confiance : le cookie de session n'est pas Secure (X-Forwarded-Proto ignoré)" "; secure" "$(printf '%s' "$cookie_pose" | tr '[:upper:]' '[:lower:]')"
+  tentative_proxy "proxy-b@example.com" 198.51.100.9
+  verifier_contient "sans confiance : un autre X-Forwarded-For ne contourne pas la limite (même adresse vue)" "Trop de tentatives de connexion échouées" "$(cat "$dossier/corps")"
+  fin_phase "10 derrière un proxy" "$debut"
+fi
+
 echo
 echo "== Durées =="
 printf '%s' "$durees" | awk -F';' 'NF == 2 { printf "  %-34s %4d s%s\n", $1, $2, ($2 > 60 ? "  (plus d une minute)" : "") }'
 echo "Total : $((SECONDS - debut_script)) s"
-echo "TOUT EST OK : l'image $image respecte les 9 contrôles ($etapes)."
+echo "TOUT EST OK : l'image $image respecte les 10 contrôles ($etapes)."
