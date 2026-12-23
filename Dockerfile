@@ -67,7 +67,7 @@ RUN touch .env \
 # Les assets sont compilés (empreintes dans les noms de fichiers) dans public/assets : en production, rien ne les sert à la volée.
 # Le cache est chauffé ici, avec des valeurs de construction qui ne ressemblent à aucune vraie (toutes contiennent « construction-nv5 »).
 # Symfony 8.2 résout certaines variables à la compilation du conteneur : si l'une d'elles s'y figeait, le conteneur démarrerait avec
-# la valeur de construction. L'étape 7 de tests/verifier-image.sh cherche « construction-nv5 » dans toute l'image.
+# la valeur de construction. L'étape 7 de tests/verifier-image.sh cherche « construction-nv5 » dans /app (le code, le cache, les assets).
 RUN set -e; \
     export APP_SECRET=secret-construction-nv5-0123456789 \
         DATABASE_URL='postgresql://construction-nv5:construction-nv5@construction-nv5.invalid:5432/construction-nv5?serverVersion=16&charset=utf8' \
@@ -76,6 +76,10 @@ RUN set -e; \
     php bin/console importmap:install; \
     php bin/console asset-map:compile; \
     php bin/console cache:warmup
+
+# Rien de ce que l'utilisateur de l'image (10001) ne possède ne doit être modifiable par lui : les recettes de Symfony laissent
+# config/reference.php et config/schema.json en 0666. Personne d'autre que root n'écrit dans /app (le système de fichiers est en lecture seule de toute façon).
+RUN chmod -R go-w /app
 
 
 FROM base AS production

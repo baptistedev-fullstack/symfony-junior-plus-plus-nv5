@@ -4,19 +4,25 @@
 # La preuve de l'image de production : l'image telle qu'elle est construite, lancée par compose.prod.yaml (lecture seule, sans capacité,
 # sans nouvelle élévation de privilèges), devant une vraie base PostgreSQL, en mode worker.
 #
-# Le script a son projet Compose (« junior-plus-plus-nv5-verif », jamais « junior-plus-plus-nv5 » du développement ni
-# « junior-plus-plus-nv5-prod » du fichier), ses volumes et un port libre de 127.0.0.1 : rien d'autre n'est touché. APP_SECRET et le mot
+# Le script a son projet Compose, au nom unique à chaque lancement (« junior-plus-plus-nv5-verif-<numéro> » : deux lancements en même temps ne se
+# détruisent pas ; jamais « junior-plus-plus-nv5 » du développement ni « junior-plus-plus-nv5-prod » du fichier), ses volumes et un port libre
+# de 127.0.0.1 : rien d'autre n'est touché. APP_SECRET et le mot
 # de passe de la base sont tirés au hasard à chaque lancement, jamais écrits dans un fichier.
 #
 # Dans l'ordre :
 #   1. l'utilisateur n'est pas root (UID 10001) ; ni composer, ni tests/, ni vendor/phpunit, ni src/DataFixtures, ni .env non vide ;
+#      rien de /app n'est modifiable par le groupe ou par tous ;
 #   2. sans APP_SECRET, puis avec la valeur du dépôt : refus, message clair, valeur non répétée ;
 #   3. démarre avec les seules variables documentées ; migration faite une fois, relancée sans effet ; seul le port 8080 est publié ;
 #   4. un compte créé par la commande, la connexion, un lien créé, la redirection (302, sans cookie, clic compté, HEAD sans clic) ;
 #   5. le conteneur « app » supprimé puis recréé : la session et les compteurs de la limite de connexion sont gardés ;
-#   6. écriture dans /app impossible ; capacités vides, NoNewPrivs à 1, UID 10001 dans /proc/1/status ;
+#   6. un essai en root, sans lecture seule, rejoue le parcours (connexion, liste, statistiques, redirection) : ce que l'application écrit dans
+#      /app (docker diff) est exactement la liste connue (var/cache/prod/pools/system) ; écriture dans /app impossible dans le vrai conteneur ;
+#      capacités vides, NoNewPrivs à 1, UID 10001 dans /proc/1/status ; aucune dépréciation (comptées avant la suppression de « app » à l'étape 5,
+#      puis ici) ;
 #   7. le cache compilé ne contient aucune valeur factice de la construction (« construction-nv5 ») ;
-#   8. un mot de passe de base avec « @ », « ; » et « % » : refus expliqué si DATABASE_URL n'est pas encodée, démarrage si elle l'est ;
+#   8. un mot de passe de base avec « ; » dans les seules variables documentées : refus expliqué, sans aucun morceau du mot de passe dans les
+#      journaux ; avec « @ », « ; » et « % » : refus expliqué si DATABASE_URL n'est pas encodée, démarrage si elle l'est ;
 #   9. base arrêtée, puis vraiment redémarrée (docker compose restart database), toujours en mode worker : « vivant » reste 200,
 #      « prêt » passe à 503, puis 60 redirections à 8 de front sont toutes en 302, sans redémarrer « app ».
 #  10. derrière un proxy (DEFAULT_URI en https) : refus de démarrer sans SYMFONY_TRUSTED_PROXIES (étape 2) ; avec un proxy de confiance, le
@@ -26,8 +32,9 @@
 # Chaque contrôle est affiché. Le premier écart arrête le script (code 1) avec la valeur attendue et la valeur reçue. À la fin, même après
 # un échec ou Ctrl+C, il supprime ses conteneurs, ses volumes et ses réseaux, puis vérifie qu'il n'en reste rien.
 #
-# Variables : VERIF_PROJET (junior-plus-plus-nv5-verif, éventuellement suivi de -[a-z0-9]+), VERIF_ETAPES (les étapes à jouer, par exemple
-# « 1 2 » ; toutes par défaut ; les étapes 4 à 10 demandent la 3), VERIF_GARDER=1 (ne supprime rien, pour enquêter).
+# Variables : VERIF_PROJET (junior-plus-plus-nv5-verif, éventuellement suivi de -[a-z0-9]+ ; par défaut un nom unique), VERIF_ETAPES (les
+# étapes à jouer, au moins une, par exemple « 1 2 » ; toutes par défaut ; les étapes 4 à 10 demandent la 3, la 6 aussi la 4),
+# VERIF_GARDER=1 (ne supprime rien, pour enquêter).
 # Compatible bash 3.2 (macOS) et bash 5. Demande docker compose 2.24 ou plus, curl, awk, od, openssl.
 set -u
 # Copie de la sortie d'erreur d'origine : le nettoyage y écrit même si un signal tombe pendant une commande redirigée.
@@ -37,7 +44,7 @@ export LC_ALL=C
 cd "$(dirname "$0")/.." || exit 1
 
 image="${1:-}"
-projet="${VERIF_PROJET:-junior-plus-plus-nv5-verif}"
+projet="${VERIF_PROJET:-junior-plus-plus-nv5-verif-$$$RANDOM}"
 projet_mdp="$projet-mdp"
 etapes="${VERIF_ETAPES:-1 2 3 4 5 6 7 8 9 10}"
 
@@ -50,12 +57,17 @@ if ! [[ "$projet" =~ ^junior-plus-plus-nv5-verif(-[a-z0-9]+)?$ ]]; then
   echo "ÉCHEC : le projet « $projet » n'est pas à ce script : seul junior-plus-plus-nv5-verif, éventuellement suivi de -[a-z0-9]+, est accepté." >&2
   exit 1
 fi
+nombre_etapes=0
 for etape in $etapes; do
   case "$etape" in
-    [1-9] | 10) ;;
+    [1-9] | 10) nombre_etapes=$((nombre_etapes + 1)) ;;
     *) echo "ÉCHEC : VERIF_ETAPES ne contient que des numéros de 1 à 10, reçu « $etapes »." >&2; exit 1 ;;
   esac
 done
+if [ "$nombre_etapes" -eq 0 ]; then
+  echo "ÉCHEC : VERIF_ETAPES ne contient aucune étape (reçu « $etapes ») : rien ne serait vérifié." >&2
+  exit 1
+fi
 
 dossier="$(mktemp -d)" || { echo "ÉCHEC : mktemp a échoué." >&2; exit 1; }
 demarre=non
@@ -155,7 +167,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-for outil in docker curl awk od openssl; do
+for outil in docker curl awk od openssl pkill; do
   command -v "$outil" > /dev/null || echec "« $outil » est introuvable : installez-le."
 done
 
@@ -184,6 +196,25 @@ etape_jouee() {
     *" $1 "*) return 0 ;;
     *) return 1 ;;
   esac
+}
+
+# Une commande qui ne dépasse pas N secondes : borne <secondes> <commande...>. Code 124 si elle a été interrompue.
+borne() {
+  limite="$1"
+  shift
+  "$@" &
+  borne_pid=$!
+  ( sleep "$limite"; pkill -P "$borne_pid" 2> /dev/null; kill "$borne_pid" 2> /dev/null; touch "$dossier/borne-$borne_pid" ) &
+  borne_garde=$!
+  wait "$borne_pid"
+  borne_code=$?
+  pkill -P "$borne_garde" 2> /dev/null
+  kill "$borne_garde" 2> /dev/null
+  wait "$borne_garde" 2> /dev/null
+  if [ -e "$dossier/borne-$borne_pid" ]; then
+    return 124
+  fi
+  return "$borne_code"
 }
 
 sql() {
@@ -277,6 +308,15 @@ tentative_proxy() {
     --output "$dossier/corps" "$site/connexion" || echec "GET /connexion derrière un proxy : curl a échoué."
 }
 
+# Les dépréciations dans les journaux de « app » et de « migrate » : 0 attendu. Le contrôle : les journaux existent (ils ne sont pas vides),
+# sans quoi un compte à zéro ne prouverait rien. compter_depreciations <description>
+compter_depreciations() {
+  journaux="$(dc logs --no-color app migrate 2>&1)"
+  lignes="$(printf '%s\n' "$journaux" | grep -c .)"
+  [ "$lignes" -ge 3 ] || echec "$1 : les journaux sont vides ou introuvables ($lignes lignes), le compte ne prouverait rien."
+  verifier "dépréciations $1 ($lignes lignes de journal lues)" 0 "$(printf '%s\n' "$journaux" | grep -ci 'deprecat')"
+}
+
 # run_image <arguments de docker run> : « docker run » sans Compose ; la sortie va dans $sortie, le code dans $code_run.
 run_image() {
   nom="$prefixe_run-$(aleatoire 4)"
@@ -294,10 +334,20 @@ MEMBER_PASSWORD="$(aleatoire 12)"
 export IMAGE="$image" APP_SECRET POSTGRES_PASSWORD APP_PORT
 unset PGPASSWORD PROD_DATABASE_URL PROD_APP_CACHE_DSN SITE_URL FRANKENPHP_CONFIG SYMFONY_TRUSTED_PROXIES
 site="http://127.0.0.1:$APP_PORT"
+# Les variables de Compose sont posées : le nettoyage peut décrire le projet. Dès ici, même une interruption pendant les étapes 1 et 2
+# (docker run) passe par lui.
+demarre=oui
 valeur_du_depot="$(sed -n 's/^APP_SECRET=\([0-9a-f]\{32\}\)$/\1/p' .env.dev | head -n 1)"
 [ -n "$valeur_du_depot" ] || echec "le APP_SECRET de .env.dev est introuvable : le contrôle 2 n'aurait rien à refuser."
 # Compose ne doit jamais lire de valeur de production dans le .env du dépôt : on le vérifie sur ce qu'il en fait.
-[ -z "$(dc config 2> /dev/null | grep -F "127.0.0.1:5499")" ] || echec "compose.prod.yaml a repris une valeur du .env de développement."
+configuration="$(dc config 2>&1)" || echec "docker compose config a échoué sur compose.prod.yaml" "$configuration"
+case "$configuration" in
+  *"name: $projet"*) ;;
+  *) echec "docker compose config ne décrit pas le projet attendu ($projet)." ;;
+esac
+case "$configuration" in
+  *"127.0.0.1:5499"*) echec "compose.prod.yaml a repris une valeur du .env de développement." ;;
+esac
 
 # ---------------------------------------------------------------------------------------------------------- 1
 if etape_jouee 1; then
@@ -312,6 +362,11 @@ if etape_jouee 1; then
     done
     command -v composer > /dev/null && echo "présent : composer"
     [ ! -s /app/.env ] || echo "présent : .env non vide"
+    # Rien de modifiable par le groupe ou par tous (les recettes de Symfony laissent config/reference.php en 0666). Le contrôle : le même
+    # « find » voit bien les fichiers lisibles par le propriétaire (il n est pas vide).
+    [ -n "$(find /app/config -maxdepth 1 -type f -perm -400 | head -n 1)" ] || echo "contrôle : find ne voit aucun fichier de config"
+    modifiables="$(find /app ! -type l \( -perm -020 -o -perm -002 \) | head -n 3)"
+    [ -z "$modifiables" ] || echo "modifiable par le groupe ou par tous : $modifiables"
     # Le contrôle a bien eu lieu : le shell a vu le site, et le fichier .env existe (vide, Symfony en veut un).
     [ -f /app/.env ] && [ -d /app/src ] && [ -d /app/vendor/symfony ] && echo "vu : site complet"
   '
@@ -351,14 +406,14 @@ if etape_jouee 3; then
   echo "== 3. Démarrage avec les seules variables documentées, migration =="
   debut=$SECONDS
   demarre=oui
-  dc up -d > "$dossier/up" 2>&1 || { cat "$dossier/up" >&2; echec "docker compose up a échoué."; }
+  borne 240 dc up -d > "$dossier/up" 2>&1 || { cat "$dossier/up" >&2; echec "docker compose up a échoué (ou dépassé 240 secondes)."; }
   attendre_sain dc app 120
   echo "OK : app est sain"
   verifier "la migration s'est terminée sans erreur (code de sortie de « migrate »)" 0 "$(docker inspect -f '{{.State.ExitCode}}' "$(dc ps -a -q migrate)")"
   attendus="$(ls src/Migrations/Version*.php | wc -l | tr -d ' ')"
   verifier "migrations enregistrées" "$attendus" "$(sql 'SELECT count(*) FROM doctrine_migration_versions')"
   verifier "tables sessions et cache_items créées par la migration" "2" "$(sql "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('sessions', 'cache_items')")"
-  dc run --rm --no-deps migrate > "$dossier/migration2" 2>&1 || { cat "$dossier/migration2" >&2; echec "la migration relancée a échoué."; }
+  borne 120 dc run --rm --no-deps migrate > "$dossier/migration2" 2>&1 || { cat "$dossier/migration2" >&2; echec "la migration relancée a échoué (ou dépassé 120 secondes)."; }
   verifier_contient "migration relancée : rien à faire" "Already at the latest version" "$(cat "$dossier/migration2")"
   verifier "migrations enregistrées après la relance" "$attendus" "$(sql 'SELECT count(*) FROM doctrine_migration_versions')"
   get "$dossier/jar0" /sante/vivant
@@ -431,10 +486,12 @@ if etape_jouee 5; then
   # recréé reçoit SYMFONY_TRUSTED_PROXIES : la valeur est lue au démarrage, elle n'est pas figée dans le cache compilé à la construction.
   verifier "sans proxy de confiance, X-Forwarded-Proto est ignoré" "http://127.0.0.1:$APP_PORT/connexion" \
     "$(curl --silent --max-time 15 --dump-header /dev/stdout --output /dev/null --header 'X-Forwarded-Proto: https' "$site/liens" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p')"
+  # Les journaux de « app » disparaissent avec le conteneur : les dépréciations du parcours des étapes 3 et 4 se comptent ICI, avant la suppression.
+  compter_depreciations "avant la suppression de « app » (démarrage, migration, connexion, création, redirection, statistiques)"
   avant="$(dc ps -q app)"
   dc rm -sf app > "$dossier/rm" 2>&1 || { cat "$dossier/rm" >&2; echec "docker compose rm a échoué."; }
   verifier "le conteneur « app » est supprimé" "" "$(dc ps -aq app)"
-  SYMFONY_TRUSTED_PROXIES=private_ranges dc up -d app > "$dossier/up" 2>&1 || { cat "$dossier/up" >&2; echec "docker compose up app a échoué."; }
+  SYMFONY_TRUSTED_PROXIES=private_ranges borne 240 dc up -d app > "$dossier/up" 2>&1 || { cat "$dossier/up" >&2; echec "docker compose up app a échoué (ou dépassé 240 secondes)."; }
   attendre_sain dc app 120
   verifier "avec SYMFONY_TRUSTED_PROXIES donnée au démarrage, X-Forwarded-Proto est suivi" "https://127.0.0.1:$APP_PORT/connexion" \
     "$(curl --silent --max-time 15 --dump-header /dev/stdout --output /dev/null --header 'X-Forwarded-Proto: https' "$site/liens" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p')"
@@ -452,9 +509,52 @@ fi
 if etape_jouee 6; then
   echo "== 6. Lecture seule, capacités =="
   debut=$SECONDS
+  [ -n "${email:-}" ] || echec "l'étape 6 demande l'étape 4 (le compte et le lien de l'étape 4 servent au parcours)."
+  # -- Ce que l'application écrit vraiment : un essai en root, SANS lecture seule, sur la même base et les mêmes variables, rejoue le parcours.
+  # « docker diff » liste ce qui a changé dans le système de fichiers du conteneur. Le journal ne dit rien des écritures refusées : Symfony les
+  # ignore sans bruit (un cache qui ne s'écrit pas est un cache absent). Sans lecture seule, le même parcours les montre.
+  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(dc ps -q app)" > "$dossier/env-essai" \
+    || echec "docker inspect du conteneur « app » a échoué."
+  port_essai="$(port_libre)" || echec "aucun port libre entre 18000 et 18999."
+  nom_essai="$prefixe_run-essai"
+  docker run -d --user 0 --name "$nom_essai" --network "${projet}_default" --env-file "$dossier/env-essai" \
+    -p "127.0.0.1:$port_essai:8080" "$image" > "$dossier/essai" 2>&1 || { cat "$dossier/essai" >&2; echec "le conteneur d'essai (root, sans lecture seule) n'a pas démarré."; }
+  site_principal="$site"
+  site="http://127.0.0.1:$port_essai"
+  depart=$SECONDS
+  until curl --silent --fail --max-time 3 --output /dev/null "$site/sante/vivant"; do
+    [ $((SECONDS - depart)) -lt 60 ] || echec "le conteneur d'essai ne répond pas en 60 secondes."
+    sleep 1
+  done
+  connecter "$dossier/essai-session" "$email" "$MEMBER_PASSWORD"
+  verifier "l'essai en root : connexion" 302 "$statut"
+  get "$dossier/essai-session" /liens
+  verifier "l'essai en root : la liste des liens" 200 "$statut"
+  get "$dossier/essai-session" "/liens/$code_lien/statistiques"
+  verifier "l'essai en root : les statistiques du lien" 200 "$statut"
+  verifier "l'essai en root : la redirection" 302 "$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "$site/$code_lien")"
+  verifier "l'essai en root : un code inconnu" 404 "$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "$site/zzzzzzz")"
+  site="$site_principal"
+  # Les écritures attendues : le cache des analyses DQL des pages d'un membre (des fichiers nouveaux sous var/cache/prod/pools/system), et les dossiers qui le portent.
+  ecritures="$(docker diff "$nom_essai" | awk '$2 ~ /^\/app(\/|$)/ { print $1 " " $2 }' | sort)"
+  attendues="A /app/var/cache/prod/pools/system/"
+  inattendues="$(printf '%s\n' "$ecritures" | grep -v -F -x -e '' | awk '
+    $2 == "/app" || $2 == "/app/var" || $2 == "/app/var/cache" || $2 == "/app/var/cache/prod" || $2 == "/app/var/cache/prod/pools" { next }
+    $2 ~ /^\/app\/var\/cache\/prod\/pools\/system(\/|$)/ { next }
+    { print }')"
+  # Le contrôle : l'essai a bien écrit, et ce qu'il écrit est la liste connue (sans lui, « rien d'inattendu » ne prouverait rien).
+  case "$ecritures" in
+    *"$attendues"*) echo "OK : l'essai en root a écrit des fichiers sous ${attendues#A } (le contrôle voit les écritures)" ;;
+    *) echec "l'essai en root n'a écrit aucun fichier dans /app/var/cache/prod/pools/system : le contrôle ne verrait rien." "docker diff (/app) :" "$ecritures" ;;
+  esac
+  [ -z "${VERIF_DIFF:-}" ] || { echo "docker diff :"; docker diff "$nom_essai" | sed "s/^/    /"; }
+  verifier "écritures de l'application dans /app, hors la liste connue" "" "$inattendues"
+  verifier "dépréciations dans le journal de l'essai (même parcours, en root)" 0 "$(docker logs "$nom_essai" 2>&1 | grep -ci 'deprecat')"
+  docker rm -f "$nom_essai" > /dev/null 2>&1
+  # -- Le vrai conteneur : lecture seule. Ce que l'essai a écrit lui est refusé ; /tmp (en mémoire) s'écrit.
   verifier "écriture dans /app" "refusée" "$(dc exec -T app sh -c 'touch /app/ecrit 2> /dev/null && echo écrite || echo refusée')"
   verifier "écriture dans /app/public" "refusée" "$(dc exec -T app sh -c 'touch /app/public/ecrit 2> /dev/null && echo écrite || echo refusée')"
-  # Le contrôle : /tmp est en mémoire et s'écrit, donc le refus ci-dessus vient bien de la lecture seule.
+  verifier "écriture dans /app/var/cache/prod/pools (là où l'essai a écrit)" "refusée" "$(dc exec -T app sh -c 'mkdir /app/var/cache/prod/pools/system 2> /dev/null && echo écrite || echo refusée')"
   verifier "écriture dans /tmp (en mémoire)" "écrite" "$(dc exec -T app sh -c 'touch /tmp/ecrit 2> /dev/null && echo écrite || echo refusée')"
   etat="$(dc exec -T app grep -E '^(CapInh|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs|Uid|Gid):' /proc/1/status | tr -s '\t ' ' ')"
   for ligne in CapInh CapPrm CapEff CapBnd CapAmb; do
@@ -463,9 +563,8 @@ if etape_jouee 6; then
   verifier "/proc/1/status : NoNewPrivs" "NoNewPrivs: 1" "$(printf '%s\n' "$etat" | grep '^NoNewPrivs:')"
   verifier "/proc/1/status : Uid" "Uid: 10001 10001 10001 10001" "$(printf '%s\n' "$etat" | grep '^Uid:')"
   verifier "le processus 1 est le serveur" "frankenphp" "$(dc exec -T app cat /proc/1/comm)"
-  # Les pages des étapes précédentes (connexion, liste, statistiques, redirection, 404) ont tourné sans rien écrire dans /app : aucune écriture refusée.
-  verifier "dépréciations dans le journal du site (démarrage, connexion, création, redirection, statistiques)" 0 "$(dc logs --no-color app migrate 2>&1 | grep -ci 'deprecat')"
-  verifier "écritures refusées dans le journal du site" 0 "$(dc logs --no-color app 2>&1 | grep -ciE 'read-only file system|is not writable|permission denied')"
+  # Les journaux du site recréé (étape 5) et de la migration : le compte d'avant la suppression est à l'étape 5.
+  compter_depreciations "dans les journaux du site recréé et de la migration"
   fin_phase "6 lecture seule et capacités" "$debut"
 fi
 
@@ -491,10 +590,27 @@ if etape_jouee 8; then
   debut=$SECONDS
   demarre=oui
   suffixe="$(aleatoire 6)"
+  # a. Un « ; » dans POSTGRES_PASSWORD, avec les seules variables documentées de compose.prod.yaml : le DSN du cache par défaut contient
+  #    password=<le mot de passe>, et PDO coupe un DSN à chaque « ; ». Le conteneur doit refuser de démarrer, dire quoi faire (PGPASSWORD),
+  #    et ne laisser aucun morceau du mot de passe dans aucun journal. Sans ce refus : la migration passe, /sante/pret répond 200, la connexion
+  #    donne une erreur 500, et un morceau du mot de passe est dans le journal.
+  mdp="abc;MORCEAUSECRET$suffixe"
+  mdp_env=()
+  borne 240 dc_mdp up -d > "$dossier/up8a" 2>&1
+  sleep 3
+  sortie="$(dc_mdp logs --no-color 2>&1)"
+  verifier_contient "POSTGRES_PASSWORD avec « ; » : le message dit quoi faire" "PGPASSWORD" "$sortie"
+  verifier_contient "POSTGRES_PASSWORD avec « ; » : le démarrage est refusé" "Démarrage refusé" "$sortie"
+  verifier "POSTGRES_PASSWORD avec « ; » : « migrate » s'est arrêté en erreur" 1 "$(docker inspect -f '{{.State.ExitCode}}' "$(dc_mdp ps -a -q migrate)")"
+  verifier "POSTGRES_PASSWORD avec « ; » : « app » n'a pas démarré" "" "$(dc_mdp ps -q app | while read -r conteneur; do docker inspect -f '{{.State.Status}}' "$conteneur"; done | grep -v -e created -e exited)"
+  verifier_sans "POSTGRES_PASSWORD avec « ; » : aucun morceau du mot de passe dans les journaux (MORCEAUSECRET)" "MORCEAUSECRET" "$sortie"
+  verifier_sans "POSTGRES_PASSWORD avec « ; » : aucun morceau du mot de passe dans la sortie de « docker compose up »" "MORCEAUSECRET" "$(cat "$dossier/up8a")"
+  dc_mdp down -v --remove-orphans > /dev/null 2>&1
+  # b. Un mot de passe avec @ ; % et ses adresses données une à une.
   mdp="p@ss;w%rd-$suffixe"
   mdp_url="p%40ss%3Bw%25rd-$suffixe"
   # Sans encodage : le conteneur refuse de démarrer et dit quoi faire.
-  sortie="$(dc_mdp run --rm --no-deps migrate 2>&1)"
+  sortie="$(borne 120 dc_mdp run --rm --no-deps migrate 2>&1)"
   code_run=$?
   verifier "DATABASE_URL non encodée : code de sortie de « migrate »" 1 "$code_run"
   verifier_contient "DATABASE_URL non encodée : le message dit quoi faire" "Un caractère spécial du mot de passe doit être encodé, par exemple %40 pour @." "$sortie"
@@ -505,7 +621,7 @@ if etape_jouee 8; then
   site_principal="$site"
   site="http://127.0.0.1:$port_mdp"
   mdp_env=("APP_PORT=$port_mdp" "PROD_DATABASE_URL=postgresql://app:$mdp_url@database:5432/app?serverVersion=16&charset=utf8" "PROD_APP_CACHE_DSN=pgsql:host=database;port=5432;dbname=app;user=app" "PGPASSWORD=$mdp")
-  dc_mdp up -d > "$dossier/up" 2>&1 || { sed "s/$mdp//g" "$dossier/up" >&2; echec "le projet au mot de passe spécial n'a pas démarré."; }
+  borne 240 dc_mdp up -d > "$dossier/up" 2>&1 || { sed "s/$mdp//g" "$dossier/up" >&2; echec "le projet au mot de passe spécial n'a pas démarré."; }
   attendre_sain dc_mdp app 120
   echo "OK : app démarre avec un mot de passe de base contenant @ ; %"
   verifier "migration terminée avec ce mot de passe" 0 "$(docker inspect -f '{{.State.ExitCode}}' "$(dc_mdp ps -a -q migrate)")"
@@ -596,7 +712,7 @@ if etape_jouee 10; then
   debut=$SECONDS
   [ -n "$(dc ps -q app)" ] || echec "l'étape 10 demande l'étape 3 (le projet n'est pas démarré)."
   # a. Proxy de confiance (les sous-réseaux privés, dont celui de Docker) : X-Forwarded-For fait foi.
-  SITE_URL=https://court.example SYMFONY_TRUSTED_PROXIES=private_ranges dc up -d --force-recreate app > "$dossier/up" 2>&1 \
+  SITE_URL=https://court.example SYMFONY_TRUSTED_PROXIES=private_ranges borne 240 dc up -d --force-recreate app > "$dossier/up" 2>&1 \
     || { cat "$dossier/up" >&2; echec "docker compose up app a échoué."; }
   attendre_sain dc app 120
   for essai in 1 2 3 4 5; do
@@ -609,7 +725,7 @@ if etape_jouee 10; then
   tentative_proxy "proxy-a@example.com" 203.0.113.8
   verifier_sans "proxy de confiance : le visiteur B (autre adresse, même email) n'est pas refusé" "Trop de tentatives" "$(cat "$dossier/corps")"
   # b. Une adresse qui n'est pas de confiance (le proxy déclaré n'est pas celui qui parle) : X-Forwarded-For est ignoré.
-  SITE_URL=https://court.example SYMFONY_TRUSTED_PROXIES=203.0.113.1 dc up -d --force-recreate app > "$dossier/up" 2>&1 \
+  SITE_URL=https://court.example SYMFONY_TRUSTED_PROXIES=203.0.113.1 borne 240 dc up -d --force-recreate app > "$dossier/up" 2>&1 \
     || { cat "$dossier/up" >&2; echec "docker compose up app a échoué."; }
   attendre_sain dc app 120
   for essai in 1 2 3 4 5; do
@@ -625,4 +741,4 @@ echo
 echo "== Durées =="
 printf '%s' "$durees" | awk -F';' 'NF == 2 { printf "  %-34s %4d s%s\n", $1, $2, ($2 > 60 ? "  (plus d une minute)" : "") }'
 echo "Total : $((SECONDS - debut_script)) s"
-echo "TOUT EST OK : l'image $image respecte les 10 contrôles ($etapes)."
+echo "TOUT EST OK : l'image $image a passé les $nombre_etapes étapes jouées ($etapes)."

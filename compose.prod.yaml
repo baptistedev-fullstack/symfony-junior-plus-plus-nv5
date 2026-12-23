@@ -33,9 +33,10 @@ x-environnement: &environnement
   FRANKENPHP_CONFIG: "${FRANKENPHP_CONFIG-worker ./public/index.php}"
 
 # Lecture seule, aucune capacité Linux, aucune élévation de privilèges. Ce que le serveur écrit va dans des dossiers en mémoire, au nom de
-# l'utilisateur de l'image (10001) : les fichiers temporaires, et les réglages et données de Caddy. Symfony n'écrit rien dans var/ : le cache
-# est chauffé dans l'image (essayé : sans dossier en mémoire pour var/, la connexion, les liens, la redirection et les pages d'erreur marchent,
-# et le journal ne montre aucune écriture refusée ; tests/verifier-image.sh).
+# l'utilisateur de l'image (10001) : les fichiers temporaires, et les réglages et données de Caddy. var/ reste en lecture seule, sans dossier en
+# mémoire : le cache est chauffé dans l'image, et la redirection passe par DBAL, pas par le cache système. Ce que Symfony voudrait quand
+# même écrire, c'est var/cache/prod/pools/system (le cache des analyses DQL des pages d'un membre) : l'écriture est refusée sans bruit
+# et l'analyse est refaite à chaque requête. tests/verifier-image.sh le vérifie (docker diff) et compare avec cette liste.
 x-durci: &durci
   image: "${IMAGE:-ghcr.io/baptistedev-fullstack/symfony-junior-plus-plus-nv5:latest}"
   read_only: true
@@ -48,6 +49,7 @@ x-durci: &durci
 
 services:
   database:
+    restart: unless-stopped
     # Épinglée par digest (l'index multi-architecture) ; l'étiquette est postgres:16-alpine.
     image: postgres@sha256:20edbde7749f822887a1a022ad526fde0a47d6b2be9a8364433605cf65099416
     environment:
@@ -55,7 +57,9 @@ services:
       POSTGRES_USER: app
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD est obligatoire : le mot de passe de la base}"
     healthcheck:
-      test: ["CMD", "pg_isready", "-d", "app", "-U", "app"]
+      # -h 127.0.0.1 : par le réseau (TCP). Sans lui, pg_isready répond par le socket pendant l'initialisation d'un volume neuf,
+      # avant l'ouverture du port : « migrate » partirait trop tôt.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-d", "app", "-U", "app"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -75,6 +79,7 @@ services:
 
   app:
     <<: *durci
+    restart: unless-stopped
     ports:
       # 127.0.0.1 seulement. Le port 9180 (/metrics) n'est pas publié : il se lit depuis le réseau de Compose.
       - "127.0.0.1:${APP_PORT:-8080}:8080"

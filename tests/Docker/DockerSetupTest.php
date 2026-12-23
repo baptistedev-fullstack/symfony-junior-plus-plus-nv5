@@ -208,6 +208,37 @@ class DockerSetupTest extends TestCase
         $this->assertStringContainsString('/sante/vivant', $this->file('Dockerfile'));
     }
 
+    public function testTheDatabaseHealthcheckAsksOverTcpNotThroughTheSocket(): void
+    {
+        // Sans -h, pg_isready répond par le socket pendant l'initialisation d'un volume neuf, avant l'ouverture du port TCP : « migrate » partirait trop tôt.
+        $test = $this->yaml('compose.prod.yaml')['services']['database']['healthcheck']['test'];
+
+        $this->assertContains('127.0.0.1', $test);
+        $this->assertSame(['-h', '127.0.0.1'], \array_slice($test, (int) \array_search('-h', $test, true), 2));
+    }
+
+    public function testTheSiteAndTheDatabaseComeBackAfterAStopButTheMigrationRunsOnce(): void
+    {
+        $services = $this->yaml('compose.prod.yaml')['services'];
+
+        $this->assertSame('unless-stopped', $services['app']['restart']);
+        $this->assertSame('unless-stopped', $services['database']['restart']);
+        $this->assertSame('no', $services['migrate']['restart']);
+    }
+
+    public function testNothingInTheImageCanBeModifiedByTheApplicationUser(): void
+    {
+        $this->assertMatchesRegularExpression('/^RUN chmod -R go-w \/app$/m', $this->file('Dockerfile'));
+    }
+
+    public function testTheProductionComposeDoesNotClaimThatSymfonyWritesNothing(): void
+    {
+        $compose = $this->file('compose.prod.yaml');
+
+        $this->assertStringNotContainsString("n'écrit rien dans var/", $compose);
+        $this->assertStringContainsString('var/cache/prod/pools/system', $compose, 'Ce que Symfony voudrait écrire est dit.');
+    }
+
     public function testTheDevelopmentComposeBuildsTheDevTarget(): void
     {
         $app = $this->yaml('compose.yaml')['services']['app'];
