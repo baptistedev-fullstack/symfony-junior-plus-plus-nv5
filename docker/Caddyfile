@@ -41,11 +41,14 @@
 	# Le journal d'accès, écrit dans le journal commun ci-dessus.
 	log
 
-	# Symfony recopie le Referer dans le message d'une 404 (« No route found for … (from "…") »), donc dans le journal et dans la trace.
-	# Le site n'en a pas besoin : seul le contrôle d'un formulaire le lit, quand un très vieux navigateur n'envoie pas Origin.
+	# Symfony recopie le Referer dans le message d'une 404 (« No route found for … (from "…") »), donc dans le journal et dans la trace : il
+	# est retiré avant PHP. Il ne reste que pour les deux formulaires au jeton sans état (config/packages/csrf_protection.yaml), et seulement
+	# quand le navigateur n'envoie pas Origin : Symfony y lit alors d'où vient l'envoi. « vars » compare l'adresse à la lettre près ; le
+	# contrôle « path » accepterait aussi /CONNEXION ou //connexion, que Symfony ne connaît pas (404).
 	@referer_inutile not {
 		method POST
 		header !Origin
+		vars {http.request.uri.path} /connexion /deconnexion
 	}
 	request_header @referer_inutile -Referer
 
