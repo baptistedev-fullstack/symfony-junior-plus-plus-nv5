@@ -7,6 +7,9 @@
 #   SYSLOG_SUBNET_PREFIX  les trois premiers nombres du petit réseau où Alloy reçoit les journaux (10.213.87 par défaut, donc 10.213.87.0/29). À
 #                 changer si ces adresses servent déjà : Docker refuse alors de créer le réseau (« Pool overlaps with other one »).
 #
+# Lancez toujours la pile entière. « up -d app » seul, avec les deux fichiers, ne crée pas le réseau « journaux » : le site marche, mais Docker enverrait
+# ses lignes de journal par la route par défaut de la machine, en clair.
+#
 # Le site ne dépend d'aucun de ces services : il démarre et répond sans eux. Aucun ne reçoit le socket de Docker, qui donnerait accès à
 # toute la machine. Aucun n'a besoin d'Internet une fois son image téléchargée, et aucun n'envoie de statistiques.
 
