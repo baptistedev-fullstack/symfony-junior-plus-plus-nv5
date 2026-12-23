@@ -29,7 +29,8 @@
 #      cookie de session est Secure et la limite de connexion distingue deux visiteurs (X-Forwarded-For) ; la même requête venue d'une
 #      adresse qui n'est pas de confiance ne choisit pas son adresse IP : les deux visiteurs partagent une seule limite.
 #  11. les journaux : du JSON, une 404 en « warning » ; ni adresse IP, ni navigateur, ni Referer, ni cookie, ni email, ni mot de passe, ni
-#      destination, ni chaîne de requête du visiteur ; traces coupées par défaut : pas de X-Trace-Id ni de trace_id.
+#      destination, ni chaîne de requête du visiteur ; aucun avertissement du cache, sauf quand son
+#      stockage échoue ; traces coupées par défaut : pas de X-Trace-Id ni de trace_id.
 #
 # Chaque contrôle est affiché. Le premier écart arrête le script (code 1) avec la valeur attendue et la valeur reçue. À la fin, même après
 # un échec ou Ctrl+C, il supprime ses conteneurs, ses volumes et ses réseaux, puis vérifie qu'il n'en reste rien.
@@ -652,10 +653,11 @@ if etape_jouee 6; then
   verifier "écritures de l'application dans /app, hors la liste connue" "" "$inattendues"
   verifier "dépréciations dans le journal de l'essai (même parcours, en root)" 0 "$(docker logs "$nom_essai" 2>&1 | grep -ci 'deprecat')"
   docker rm -f "$nom_essai" > /dev/null 2>&1
-  # -- Le vrai conteneur : lecture seule. Ce que l'essai a écrit lui est refusé ; /tmp (en mémoire) s'écrit.
+  # -- Le vrai conteneur : lecture seule, sauf /tmp et le dossier où l'essai a écrit, tous deux en mémoire.
   verifier "écriture dans /app" "refusée" "$(dc exec -T app sh -c 'touch /app/ecrit 2> /dev/null && echo écrite || echo refusée')"
   verifier "écriture dans /app/public" "refusée" "$(dc exec -T app sh -c 'touch /app/public/ecrit 2> /dev/null && echo écrite || echo refusée')"
-  verifier "écriture dans /app/var/cache/prod/pools (là où l'essai a écrit)" "refusée" "$(dc exec -T app sh -c 'mkdir /app/var/cache/prod/pools/system 2> /dev/null && echo écrite || echo refusée')"
+  verifier "écriture dans /app/var/cache/prod" "refusée" "$(dc exec -T app sh -c 'touch /app/var/cache/prod/ecrit 2> /dev/null && echo écrite || echo refusée')"
+  verifier "écriture dans /app/var/cache/prod/pools (en mémoire, là où l'essai a écrit)" "écrite" "$(dc exec -T app sh -c 'touch /app/var/cache/prod/pools/ecrit 2> /dev/null && echo écrite || echo refusée')"
   verifier "écriture dans /tmp (en mémoire)" "écrite" "$(dc exec -T app sh -c 'touch /tmp/ecrit 2> /dev/null && echo écrite || echo refusée')"
   etat="$(dc exec -T app grep -E '^(CapInh|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs|Uid|Gid):' /proc/1/status | tr -s '\t ' ' ')"
   for ligne in CapInh CapPrm CapEff CapBnd CapAmb; do
@@ -806,6 +808,11 @@ if etape_jouee 9; then
   huit_de_front 16 essai_connexion_vers panne9@example.com
   verifier "après la panne : essais refusés sur 16, à 8 de front" "16 refus" "$(cat "$dossier"/essai-*.resultat | sort | uniq -c | sed 's/^ *//')"
 
+  # Le contrôle : des workers avaient bien une connexion morte au moment de lire un compteur, et le journal le dit.
+  pannes_cache="$(dc logs --no-color --no-log-prefix app 2>&1 | grep '"channel":"cache"' | grep -c 'terminating connection')"
+  [ "$pannes_cache" -ge 1 ] || echec "aucun compteur n'a été lu sur une connexion morte : l'essai ne prouverait rien, ou le journal cache la panne."
+  echo "OK : $pannes_cache lectures de compteurs sur une connexion morte, au journal (canal cache)"
+
   # La limite de création : vingt liens par heure et par membre.
   sql "DELETE FROM cache_items" > /dev/null
   connecter "$dossier/jar9l" "$email" "$MEMBER_PASSWORD"
@@ -891,7 +898,16 @@ if etape_jouee 11; then
   for marque in MARQUE-NAVIGATEUR marque-referer MARQUE-COOKIE MARQUE-REQUETE 203.0.113.77 PHPSESSID "$email" "$MEMBER_PASSWORD" "${cible##*/}" remote_ip client_ip trace_id; do
     verifier_sans "« $([ "$marque" = "$MEMBER_PASSWORD" ] && echo "le mot de passe du membre" || echo "$marque") » dans les journaux" "$marque" "$journaux"
   done
-  verifier "avertissements du cache système (var/ en lecture seule)" 0 "$(printf '%s\n' "$journaux" | grep -c 'Failed to save key')"
+  verifier "avertissements du cache après ce parcours normal" 0 "$(printf '%s\n' "$journaux" | grep -c '"channel":"cache"')"
+  # Le stockage des compteurs refuse d'écrire : la limite ne compte plus, le journal doit le dire (sans l'email).
+  sql "CREATE FUNCTION refuser() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN RAISE EXCEPTION 'écriture refusée'; END \$\$; CREATE TRIGGER refuser BEFORE INSERT OR UPDATE ON cache_items FOR EACH ROW EXECUTE FUNCTION refuser()" \
+    || echec "le déclencheur qui refuse les écritures n'a pas été créé."
+  essai_connexion 1 panne11@example.com
+  sql "DROP TRIGGER refuser ON cache_items; DROP FUNCTION refuser()"
+  journaux="$(dc logs --no-color --no-log-prefix app 2>&1)"
+  [ "$(printf '%s\n' "$journaux" | grep '"channel":"cache"' | grep -c '"level_name":"WARNING"')" -ge 1 ] || echec "un compteur qui ne s'écrit pas ne laisse rien au journal."
+  echo "OK : un compteur qui ne s'écrit pas est au journal, en « warning »"
+  verifier_sans "l'email de cet essai dans les journaux" "panne11@example.com" "$journaux"
   fin_phase "11 journaux" "$debut"
 fi
 

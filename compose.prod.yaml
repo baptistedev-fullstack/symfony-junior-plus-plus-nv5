@@ -30,10 +30,10 @@ x-environnement: &environnement
   FRANKENPHP_CONFIG: "${FRANKENPHP_CONFIG-worker ./public/index.php}"
 
 # Lecture seule, aucune capacité Linux, aucune élévation de privilèges. Ce que le serveur écrit va dans des dossiers en mémoire, au nom de
-# l'utilisateur de l'image (10001) : les fichiers temporaires, et les réglages et données de Caddy. var/ reste en lecture seule, sans dossier en
-# mémoire : le cache est chauffé dans l'image, et la redirection passe par DBAL, pas par le cache système. Ce que Symfony voudrait quand
-# même écrire, c'est var/cache/prod/pools/system (le cache des analyses DQL des pages d'un membre) : l'écriture est refusée sans bruit
-# et l'analyse est refaite à chaque requête. tests/verifier-image.sh le vérifie (docker diff) et compare avec cette liste.
+# l'utilisateur de l'image (10001) : les fichiers temporaires, les réglages et données de Caddy, et le cache
+# système de Symfony (var/cache/prod/pools : les analyses DQL des pages d'un membre, par exemple), vide à chaque démarrage et rempli à
+# l'usage. Le reste de var/, dont le conteneur compilé, est en lecture seule. tests/verifier-image.sh vérifie par docker diff que
+# l'application n'écrit nulle part ailleurs.
 x-durci: &durci
   image: "${IMAGE:-ghcr.io/baptistedev-fullstack/symfony-junior-plus-plus-nv5:latest}"
   read_only: true
@@ -43,6 +43,7 @@ x-durci: &durci
     - /tmp:mode=1777,uid=10001,gid=10001,size=64m
     - /data:uid=10001,gid=10001,size=16m
     - /config:uid=10001,gid=10001,size=16m
+    - /app/var/cache/prod/pools:uid=10001,gid=10001,mode=700,size=32m
 
 services:
   database:

@@ -198,7 +198,7 @@ class DockerSetupTest extends TestCase
             $this->assertArrayNotHasKey('privileged', $services[$name]);
             $this->assertArrayNotHasKey('cap_add', $services[$name]);
             $paths = array_map(static fn (string $tmpfs): string => explode(':', $tmpfs)[0], $services[$name]['tmpfs']);
-            foreach (['/tmp', '/data', '/config'] as $path) {
+            foreach (['/tmp', '/data', '/config', '/app/var/cache/prod/pools'] as $path) {
                 $this->assertContains($path, $paths, $name);
             }
             foreach ($services[$name]['tmpfs'] as $tmpfs) {
@@ -267,7 +267,7 @@ class DockerSetupTest extends TestCase
         $compose = $this->file('compose.prod.yaml');
 
         $this->assertStringNotContainsString("n'écrit rien dans var/", $compose);
-        $this->assertStringContainsString('var/cache/prod/pools/system', $compose, 'Ce que Symfony voudrait écrire est dit.');
+        $this->assertStringContainsString('(var/cache/prod/pools :', $compose, 'Ce que Symfony écrit est dit.');
     }
 
     public function testTheDevelopmentComposeBuildsTheDevTarget(): void

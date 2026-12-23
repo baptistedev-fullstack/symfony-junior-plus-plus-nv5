@@ -41,9 +41,10 @@ class MonologConfigTest extends TestCase
         $this->assertSame('monolog.formatter.json', $handlers['security']['formatter']);
     }
 
-    public function testTheReadOnlySystemCacheDoesNotFillTheJournal(): void
+    public function testAFailingCacheIsWritten(): void
     {
-        $this->assertContains('!cache', $this->handlers()['main']['channels']);
+        // Un compteur de limite illisible ne se voit nulle part ailleurs : la limite, elle, ne refuse simplement plus.
+        $this->assertNotContains('!cache', $this->handlers()['main']['channels']);
     }
 
     public function testNoHandlerKeepsMessagesInMemory(): void

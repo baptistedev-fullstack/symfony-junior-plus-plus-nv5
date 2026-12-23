@@ -42,10 +42,8 @@ when@prod:
                 path: php://stderr
                 level: warning
                 formatter: monolog.formatter.json
-                # Ni « deprecation » (son propre gestionnaire, plus bas), ni « security » (juste en dessous), ni « cache » : var/ est en lecture
-                # seule, et le cache système avertirait à chaque page d'un membre de l'écriture refusée (compose.prod.yaml). Le cache
-                # applicatif, dans PostgreSQL, n'écrit rien sur ce canal : Symfony ne lui donne pas de journal.
-                channels: ["!cache", "!deprecation", "!security"]
+                # Ni « deprecation » (son propre gestionnaire, plus bas), ni « security » (juste en dessous).
+                channels: ["!deprecation", "!security"]
             # Les erreurs du canal « security » restent au journal, seules : à ce niveau, aucun message ne porte l'adresse d'un membre
             # (« User was reloaded from a user provider » et les autres sont en debug et en info).
             security:
