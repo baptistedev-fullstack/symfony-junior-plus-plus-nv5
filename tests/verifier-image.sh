@@ -11,7 +11,7 @@
 #
 # Dans l'ordre :
 #   1. l'utilisateur n'est pas root (UID 10001) ; ni composer, ni tests/, ni vendor/phpunit, ni src/DataFixtures, ni .env non vide ;
-#      rien de /app n'est modifiable par le groupe ou par tous ;
+#      rien de /app n'est modifiable par le groupe ou par tous ; l'exporteur de traces « protected » est connu du SDK ;
 #   2. sans APP_SECRET, puis avec la valeur du dépôt : refus, message clair, valeur non répétée ;
 #   3. démarre avec les seules variables documentées ; migration faite une fois, relancée sans effet ; seul le port 8080 est publié ;
 #   4. un compte créé par la commande, la connexion, un lien créé, la redirection (302, sans cookie, clic compté, HEAD sans clic) ;
@@ -28,12 +28,14 @@
 #  10. derrière un proxy (DEFAULT_URI en https) : refus de démarrer sans SYMFONY_TRUSTED_PROXIES (étape 2) ; avec un proxy de confiance, le
 #      cookie de session est Secure et la limite de connexion distingue deux visiteurs (X-Forwarded-For) ; la même requête venue d'une
 #      adresse qui n'est pas de confiance ne choisit pas son adresse IP : les deux visiteurs partagent une seule limite.
+#  11. les journaux : du JSON, une 404 en « warning » ; ni adresse IP, ni navigateur, ni Referer, ni cookie, ni email, ni mot de passe, ni
+#      destination, ni chaîne de requête du visiteur ; traces coupées par défaut : pas de X-Trace-Id ni de trace_id.
 #
 # Chaque contrôle est affiché. Le premier écart arrête le script (code 1) avec la valeur attendue et la valeur reçue. À la fin, même après
 # un échec ou Ctrl+C, il supprime ses conteneurs, ses volumes et ses réseaux, puis vérifie qu'il n'en reste rien.
 #
 # Variables : VERIF_PROJET (junior-plus-plus-nv5-verif, éventuellement suivi de -[a-z0-9]+ ; par défaut un nom unique), VERIF_ETAPES (les
-# étapes à jouer, au moins une, par exemple « 1 2 » ; toutes par défaut ; les étapes 4 à 10 demandent la 3, la 6 aussi la 4),
+# étapes à jouer, au moins une, par exemple « 1 2 » ; toutes par défaut ; les étapes 4 à 11 demandent la 3, les 6 et 11 aussi la 4),
 # VERIF_GARDER=1 (ne supprime rien, pour enquêter).
 # Compatible bash 3.2 (macOS) et bash 5. Demande docker compose 2.24 ou plus, curl, awk, od, openssl.
 set -u
@@ -46,7 +48,7 @@ cd "$(dirname "$0")/.." || exit 1
 image="${1:-}"
 projet="${VERIF_PROJET:-junior-plus-plus-nv5-verif-$$$RANDOM}"
 projet_mdp="$projet-mdp"
-etapes="${VERIF_ETAPES:-1 2 3 4 5 6 7 8 9 10}"
+etapes="${VERIF_ETAPES:-1 2 3 4 5 6 7 8 9 10 11}"
 
 if [ -z "$image" ]; then
   echo "Usage : bash tests/verifier-image.sh <image>" >&2
@@ -60,8 +62,8 @@ fi
 nombre_etapes=0
 for etape in $etapes; do
   case "$etape" in
-    [1-9] | 10) nombre_etapes=$((nombre_etapes + 1)) ;;
-    *) echo "ÉCHEC : VERIF_ETAPES ne contient que des numéros de 1 à 10, reçu « $etapes »." >&2; exit 1 ;;
+    [1-9] | 10 | 11) nombre_etapes=$((nombre_etapes + 1)) ;;
+    *) echo "ÉCHEC : VERIF_ETAPES ne contient que des numéros de 1 à 11, reçu « $etapes »." >&2; exit 1 ;;
   esac
 done
 if [ "$nombre_etapes" -eq 0 ]; then
@@ -388,6 +390,10 @@ if etape_jouee 1; then
     [ -f /app/.env ] && [ -d /app/src ] && [ -d /app/vendor/symfony ] && echo "vu : site complet"
   '
   verifier "rien de ce qui n'a rien à faire en production (tests, phpunit, fixtures, composer, .env)" "vu : site complet" "$sortie"
+  # Le greffon Composer tbachert/spi écrit la liste des extensions du SDK pendant la construction. Sans elle, aucune trace ne partirait, et le
+  # site resterait rapide : rien d'autre ne le montrerait.
+  run_image --entrypoint php "$image" -r 'require "/app/vendor/autoload.php"; echo OpenTelemetry\SDK\Registry::spanExporterFactory(getenv("OTEL_TRACES_EXPORTER"))::class;'
+  verifier "l'exporteur de traces de l'image (OTEL_TRACES_EXPORTER)" 'App\Telemetry\ProtectedSpanExporterFactory' "$sortie"
   fin_phase "1 contenu de l'image" "$debut"
 fi
 
@@ -755,6 +761,35 @@ if etape_jouee 10; then
   tentative_proxy "proxy-b@example.com" 198.51.100.9
   verifier_contient "sans confiance : un autre X-Forwarded-For ne contourne pas la limite (même adresse vue)" "Trop de tentatives de connexion échouées" "$(cat "$dossier/corps")"
   fin_phase "10 derrière un proxy" "$debut"
+fi
+
+# ---------------------------------------------------------------------------------------------------------- 11
+if etape_jouee 11; then
+  echo "== 11. Journaux : du JSON, rien du visiteur =="
+  debut=$SECONDS
+  [ -n "${email:-}" ] || echec "l'étape 11 demande l'étape 4 (le compte et le lien de l'étape 4 servent au parcours)."
+  borne 240 dc up -d --force-recreate app > "$dossier/up" 2>&1 || { code_borne=$?; cat "$dossier/up" >&2; apres_borne "$code_borne" "docker compose up app" 240; echec "docker compose up app a échoué (code $code_borne)."; }
+  attendre_sain dc app 120
+  connecter "$dossier/jar11" "$email" "$MEMBER_PASSWORD"
+  verifier "connexion" 302 "$statut"
+  get "$dossier/jar11" /liens
+  verifier "la liste des liens" 200 "$statut"
+  # Un visiteur dont chaque donnée est reconnaissable. L'adresse inconnue : Symfony écrit le Referer dans le message de la 404.
+  for chemin in "/$code_lien" /adresse/inconnue-du-site; do
+    curl --silent --max-time 15 --user-agent MARQUE-NAVIGATEUR --referer https://marque-referer.example/ --header 'X-Forwarded-For: 203.0.113.77' \
+      --cookie MARQUE-COOKIE=1 --dump-header "$dossier/entetes" --output /dev/null "$site$chemin?q=MARQUE-REQUETE" || echec "GET $chemin : curl a échoué."
+    verifier "$chemin : pas d'en-tête X-Trace-Id, les traces sont coupées par défaut" "" "$(entete X-Trace-Id)"
+  done
+  journaux="$(dc logs --no-color --no-log-prefix app 2>&1)"
+  verifier "lignes du journal qui ne sont pas du JSON" 0 "$(printf '%s\n' "$journaux" | grep -cv '^{.*}$')"
+  # Les contrôles : les deux requêtes sont bien au journal, sans quoi l'absence des marques ne prouverait rien.
+  verifier "le journal d'accès garde l'adresse demandée, sans ce qui suit « ? »" 1 "$(printf '%s\n' "$journaux" | grep '"logger":"http.log.access"' | grep -c "\"uri\":\"/$code_lien\"")"
+  verifier "la 404 est au journal de Symfony, en « warning »" 1 "$(printf '%s\n' "$journaux" | grep '"level_name":"WARNING"' | grep -c 'inconnue-du-site')"
+  for marque in MARQUE-NAVIGATEUR marque-referer MARQUE-COOKIE MARQUE-REQUETE 203.0.113.77 PHPSESSID "$email" "$MEMBER_PASSWORD" "${cible##*/}" remote_ip client_ip trace_id; do
+    verifier_sans "« $([ "$marque" = "$MEMBER_PASSWORD" ] && echo "le mot de passe du membre" || echo "$marque") » dans les journaux" "$marque" "$journaux"
+  done
+  verifier "avertissements du cache système (var/ en lecture seule)" 0 "$(printf '%s\n' "$journaux" | grep -c 'Failed to save key')"
+  fin_phase "11 journaux" "$debut"
 fi
 
 echo

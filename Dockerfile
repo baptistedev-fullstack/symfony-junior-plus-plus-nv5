@@ -9,7 +9,7 @@
 FROM dunglas/frankenphp@sha256:7e73a27eb7712a5b4073b92f8f0dec91e9400138604b76cc791589faaa6a639c AS base
 
 # intl : formats et traductions de Symfony. pdo_pgsql : le pilote de PostgreSQL. opcache : le code compilé gardé en mémoire.
-# opentelemetry : installée mais inactive ici (aucun paquet PHP OpenTelemetry) ; le niveau suivant l'active par l'environnement.
+# opentelemetry : les traces ; installée mais inactive, l'environnement l'active (OTEL_PHP_AUTOLOAD_ENABLED, cible « production »).
 RUN install-php-extensions intl pdo_pgsql opcache opentelemetry
 
 # L'image de base donne au binaire le droit d'écouter sur un port inférieur à 1024 (cap_net_bind_service). Un binaire qui porte une
@@ -93,6 +93,20 @@ ENV APP_ENV=prod \
     APP_DEBUG=0 \
     APP_SHARE_DIR=var/share \
     FRANKENPHP_CONFIG="worker ./public/index.php"
+
+# Les traces, coupées par défaut. Pour les envoyer : OTEL_PHP_AUTOLOAD_ENABLED=true et OTEL_EXPORTER_OTLP_ENDPOINT (http://alloy:4318, par exemple).
+#   OTEL_TRACES_EXPORTER=protected : src/Telemetry/ProtectedSpanExporter.php. L'exporteur habituel (otlp) ferait attendre chaque requête
+#     quand la collecte est en panne ;
+#   OTEL_PROPAGATORS=none : un visiteur ne choisit pas l'identifiant de trace (en-tête traceparent) ;
+#   OTEL_TRACES_SAMPLER_ARG : la part des requêtes tracées, de 0 à 1.
+ENV OTEL_PHP_AUTOLOAD_ENABLED=false \
+    OTEL_TRACES_EXPORTER=protected \
+    OTEL_METRICS_EXPORTER=none \
+    OTEL_LOGS_EXPORTER=none \
+    OTEL_PROPAGATORS=none \
+    OTEL_TRACES_SAMPLER=traceidratio \
+    OTEL_TRACES_SAMPLER_ARG=1 \
+    OTEL_SERVICE_NAME=raccourcisseur
 
 COPY --from=build /app/docker/php-prod.ini $PHP_INI_DIR/conf.d/zz-php-prod.ini
 COPY --from=build /app /app

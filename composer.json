@@ -10,6 +10,11 @@
         "doctrine/doctrine-bundle": "^3.4",
         "doctrine/doctrine-migrations-bundle": "^4.0",
         "doctrine/orm": "^3.8",
+        "nyholm/psr7": "^1.8",
+        "open-telemetry/exporter-otlp": "^1.8",
+        "open-telemetry/opentelemetry-auto-pdo": "^0.6.0",
+        "open-telemetry/opentelemetry-auto-symfony": "^1.7",
+        "open-telemetry/sdk": "^1.21",
         "symfony/asset-mapper": "8.2.*",
         "symfony/clock": "8.2.*",
         "symfony/console": "8.2.*",
@@ -47,13 +52,17 @@
     },
     "config": {
         "allow-plugins": {
-            "php-http/discovery": true,
+            "php-http/discovery": false,
             "symfony/flex": true,
             "symfony/runtime": true,
-            "phpstan/extension-installer": true
+            "phpstan/extension-installer": true,
+            "tbachert/spi": true
         },
         "bump-after-update": true,
-        "sort-packages": true
+        "sort-packages": true,
+        "platform": {
+            "ext-opentelemetry": "1.5.0"
+        }
     },
     "autoload": {
         "psr-4": {
@@ -98,6 +107,14 @@
             "allow-contrib": false,
             "require": "8.2.*",
             "docker": "true"
+        },
+        "spi": {
+            "OpenTelemetry\\SDK\\Common\\Configuration\\Resolver\\ResolverInterface": [
+                "App\\Telemetry\\MissingExtensionResolver"
+            ],
+            "OpenTelemetry\\SDK\\RegistrarInterface": [
+                "App\\Telemetry\\TelemetryRegistrar"
+            ]
         }
     },
     "name": "baptistedev-fullstack/symfony-junior-plus-plus-nv5",

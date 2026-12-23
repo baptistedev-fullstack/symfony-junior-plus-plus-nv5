@@ -2,7 +2,11 @@
 
 namespace App;
 
+use OpenTelemetry\API\Globals;
+use OpenTelemetry\SDK\Trace\TracerProviderInterface;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Kernel as BaseKernel;
 
 class Kernel extends BaseKernel
@@ -16,6 +20,18 @@ class Kernel extends BaseKernel
         date_default_timezone_set('UTC');
 
         parent::boot();
+    }
+
+    public function terminate(Request $request, Response $response): void
+    {
+        parent::terminate($request, $response);
+
+        // En mode worker, le SDK garderait la fin de la trace jusqu'à la requête suivante. Ici et non dans un écouteur : l'instrumentation
+        // ferme le span de la requête juste après HttpKernel::terminate(). Sans SDK actif, le fournisseur n'est pas celui du SDK.
+        $provider = Globals::tracerProvider();
+        if ($provider instanceof TracerProviderInterface) {
+            $provider->forceFlush();
+        }
     }
 
     /**

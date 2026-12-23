@@ -9,6 +9,23 @@
 	# Les mesures de Caddy (caddy_http_*) et de FrankenPHP (frankenphp_*), lues sur le port 9180.
 	metrics
 
+	# Un seul journal, en JSON sur la sortie d'erreur : les accès, les erreurs de Caddy et les messages de PHP. Le filtre est sur ce journal
+	# commun, et non sur celui des accès, car une erreur de Caddy (la file d'attente pleine, par exemple) décrit aussi la requête du visiteur.
+	# Retirés : son adresse IP, tous ses en-têtes (navigateur, Referer, cookies, X-Forwarded-For…), ce qui suit « ? » dans l'adresse demandée,
+	# la destination du lien (Location) et les cookies posés. L'adresse demandée et X-Trace-Id, qui relie la ligne à sa trace, restent.
+	log {
+		output stderr
+		format filter {
+			request>remote_ip delete
+			request>remote_port delete
+			request>client_ip delete
+			request>headers delete
+			request>uri regexp \?.*$ ""
+			resp_headers>Location delete
+			resp_headers>Set-Cookie delete
+		}
+	}
+
 	frankenphp {
 		# Le mode de FrankenPHP vient de l'environnement : « worker ./public/index.php » par défaut (Dockerfile),
 		# une autre valeur (vide : mode classique) pour comparer. Une seule ligne, car le texte est repris tel quel.
@@ -21,6 +38,17 @@
 }
 
 :8080 {
+	# Le journal d'accès, écrit dans le journal commun ci-dessus.
+	log
+
+	# Symfony recopie le Referer dans le message d'une 404 (« No route found for … (from "…") »), donc dans le journal et dans la trace.
+	# Le site n'en a pas besoin : seul le contrôle d'un formulaire le lit, quand un très vieux navigateur n'envoie pas Origin.
+	@referer_inutile not {
+		method POST
+		header !Origin
+	}
+	request_header @referer_inutile -Referer
+
 	root /app/public
 	encode zstd br gzip
 	php_server

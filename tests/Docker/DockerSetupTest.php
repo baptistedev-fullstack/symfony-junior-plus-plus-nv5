@@ -119,6 +119,37 @@ class DockerSetupTest extends TestCase
         $this->assertStringContainsString('php_server', $caddyfile);
     }
 
+    public function testTracesAreOffByDefaultAndGoThroughTheProtectedExporter(): void
+    {
+        $production = $this->production();
+
+        foreach ([
+            'OTEL_PHP_AUTOLOAD_ENABLED=false',
+            'OTEL_TRACES_EXPORTER=protected',
+            'OTEL_METRICS_EXPORTER=none',
+            'OTEL_LOGS_EXPORTER=none',
+            'OTEL_PROPAGATORS=none',
+            'OTEL_TRACES_SAMPLER=traceidratio',
+            'OTEL_TRACES_SAMPLER_ARG=1',
+            'OTEL_SERVICE_NAME=raccourcisseur',
+        ] as $setting) {
+            $this->assertMatchesRegularExpression('/^(?:ENV |    )'.preg_quote($setting, '/').'(?: \\\\)?$/m', $production, $setting);
+        }
+    }
+
+    public function testTheVisitorIsRemovedFromEveryCaddyLog(): void
+    {
+        $caddyfile = $this->file('docker/Caddyfile');
+        $global = substr($caddyfile, 0, (int) strpos($caddyfile, "\n:8080 {"));
+
+        // Dans les options globales : une erreur de Caddy, qui n'est pas dans le journal d'accès, décrit aussi la requête.
+        foreach (['request>remote_ip', 'request>remote_port', 'request>client_ip', 'request>headers', 'resp_headers>Location', 'resp_headers>Set-Cookie'] as $field) {
+            $this->assertMatchesRegularExpression('/^\t\t\t'.preg_quote($field, '/').' delete$/m', $global, $field);
+        }
+        $this->assertStringContainsString('request>uri regexp \?.*$ ""', $global);
+        $this->assertMatchesRegularExpression('/^\tlog$/m', substr($caddyfile, \strlen($global)), 'Aucun autre journal, qui échapperait au filtre.');
+    }
+
     public function testThePhpSettingsOfProduction(): void
     {
         $ini = $this->file('docker/php-prod.ini');
