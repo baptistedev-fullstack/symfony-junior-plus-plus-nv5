@@ -1,6 +1,6 @@
 # Arborescence
 
-Chaque fichier suivi par Git a un rôle. Les dossiers `vendor/`, `var/`, `drivers/`, `public/assets/` et les fichiers `.env.local*` n'en font pas partie ([.gitignore](../.gitignore)). Un test vérifie qu'aucun fichier n'est oublié ici.
+Chaque fichier suivi par Git a un rôle. Les dossiers `vendor/`, `var/`, `drivers/`, `public/assets/` et les fichiers `.env.local*` n'en font pas partie ([.gitignore](../.gitignore)). Un test vérifie qu'aucun fichier n'est oublié ici ; les fiches et leurs captures sont listées par [le guide](formations/index.md).
 
 Trois dossiers portent le sujet de ce niveau : `docker/`, `observabilite/` et `src/Telemetry/`.
 
@@ -42,6 +42,12 @@ Trois dossiers portent le sujet de ce niveau : `docker/`, `observabilite/` et `s
 | [Caddyfile](../observabilite/Caddyfile) | Le gardien entre Grafana et les données ([fiche 7](formations/07-surveiller-sans-casser.md)) |
 | [grafana/exploitation.json](../observabilite/grafana/exploitation.json) | Le tableau de bord |
 | [grafana/sources.yaml](../observabilite/grafana/sources.yaml), [grafana/tableaux.yaml](../observabilite/grafana/tableaux.yaml) | Les sources et leurs liens ; où trouver le tableau |
+
+## `exploitation/`
+
+| Fichier | Rôle |
+|---|---|
+| [base.sh](../exploitation/base.sh) | Sauvegarder, restaurer, reprendre ou effacer la base de production ([exploitation.md](exploitation.md#sauvegarder-la-base)) |
 
 ## `src/` : l'application
 
@@ -106,7 +112,7 @@ Trois dossiers portent le sujet de ce niveau : `docker/`, `observabilite/` et `s
 | [envoyer-image.sh](../tests/envoyer-image.sh), [verifier-envoi.sh](../tests/verifier-envoi.sh) | L'envoi d'une image, et son essai |
 | [verifier-couverture.php](../tests/verifier-couverture.php) | Le seuil de couverture |
 | [LinkJourneyTest](../tests/E2E/LinkJourneyTest.php), [E2ETestCase](../tests/E2E/E2ETestCase.php), [ProductionSite](../tests/E2E/ProductionSite.php) | Le parcours d'un membre dans un vrai Chrome |
-| [CiWorkflowTest](../tests/Docker/CiWorkflowTest.php), [DockerSetupTest](../tests/Docker/DockerSetupTest.php), [ObservabilityConfigTest](../tests/Docker/ObservabilityConfigTest.php), [VerifyEnvironmentTest](../tests/Docker/VerifyEnvironmentTest.php) | La CI, l'image, les outils, le refus de démarrer |
+| [CiWorkflowTest](../tests/Docker/CiWorkflowTest.php), [DockerSetupTest](../tests/Docker/DockerSetupTest.php), [ObservabilityConfigTest](../tests/Docker/ObservabilityConfigTest.php), [VerifyEnvironmentTest](../tests/Docker/VerifyEnvironmentTest.php), [ProductionDatabaseScriptTest](../tests/Docker/ProductionDatabaseScriptTest.php) | La CI, l'image, les outils, le refus de démarrer, les refus de `base.sh` |
 | [ProtectedSpanExporterTest](../tests/Telemetry/ProtectedSpanExporterTest.php), [TelemetryRegistrarTest](../tests/Telemetry/TelemetryRegistrarTest.php), [TraceIdTest](../tests/Telemetry/TraceIdTest.php), [collector.php](../tests/Telemetry/collector.php) | Les traces, et une fausse collecte |
 | [RedirectTest](../tests/Controller/RedirectTest.php), [LinkPagesTest](../tests/Controller/LinkPagesTest.php), [StatisticsPageTest](../tests/Controller/StatisticsPageTest.php), [LoginTest](../tests/Controller/LoginTest.php), [HealthTest](../tests/Controller/HealthTest.php), [HealthDatabaseDownTest](../tests/Controller/HealthDatabaseDownTest.php) | Les pages |
 | [ClickCounterTest](../tests/Link/ClickCounterTest.php), [ClickCounterConcurrencyTest](../tests/Link/ClickCounterConcurrencyTest.php), [count-in-process.php](../tests/Link/count-in-process.php) | Le comptage, dont huit processus en même temps |

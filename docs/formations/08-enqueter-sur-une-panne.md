@@ -141,6 +141,12 @@ Le site entier est touché, même une page qui ne touche pas à la base :
 curl -s -o /dev/null -w '%{http_code} en %{time_total} s\n' http://127.0.0.1:8080/sante/vivant
 ```
 
+```text
+503 en 5.004327 s
+```
+
+Personne ne l'a prise en charge : après 5 secondes d'attente, elle est refusée comme les autres.
+
 ### 1. Les mesures
 
 ![Le tableau de bord, base figée : quatre workers occupés sur quatre, une file d'attente, un temps de réponse à dix secondes](captures/panne-2-tableau.webp)

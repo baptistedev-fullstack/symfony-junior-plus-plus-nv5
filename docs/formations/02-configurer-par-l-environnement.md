@@ -83,10 +83,10 @@ Deux choses y vivent d'habitude sans qu'on y pense, et sont ici dans PostgreSQL 
 - **les sessions**, qui retiennent qui est connecté : table `sessions`, réglée dans [framework.yaml](../../config/packages/framework.yaml) ;
 - **les compteurs des limites** (essais de connexion, liens créés) : table `cache_items`, réglée dans [cache.yaml](../../config/packages/cache.yaml).
 
-La preuve : connectez-vous au site, remplacez le conteneur, rechargez la page. Vous êtes toujours connecté.
+La preuve : connectez-vous au site, remplacez le conteneur, rechargez la page. Vous êtes toujours connecté. `--no-deps` ne remplace que le site : ni la base, ni la migration ne sont relancées.
 
 ```bash
-docker compose up -d --wait --force-recreate app
+docker compose up -d --wait --force-recreate --no-deps app
 ```
 
 ### Une nouveauté essayée, puis écartée

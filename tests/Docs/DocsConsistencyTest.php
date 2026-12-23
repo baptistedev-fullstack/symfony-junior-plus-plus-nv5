@@ -98,7 +98,7 @@ final class DocsConsistencyTest extends KernelTestCase
             preg_match_all('/`([^`\n]+)`/', $this->withoutFences($file), $matches);
             foreach (array_unique($matches[1]) as $code) {
                 $code = rtrim($code, '/');
-                $isPath = 1 === preg_match('~^(?:\.github|assets|bin|config|docker|docs|drivers|observabilite|public|src|templates|tests|translations)/[\w./-]+$~', $code);
+                $isPath = 1 === preg_match('~^(?:\.github|assets|bin|config|docker|docs|drivers|exploitation|observabilite|public|src|templates|tests|translations)/[\w./-]+$~', $code);
                 $isRootFile = 1 === preg_match('~^(?:[\w.-]+\.(?:yaml|php|json|lock|md|neon|xml)|\.env[\w.]*|Dockerfile|LICENSE)$~', $code);
                 if (!$isPath && !$isRootFile || \in_array($code, self::CITED_BUT_GENERATED, true)) {
                     continue;
@@ -115,23 +115,25 @@ final class DocsConsistencyTest extends KernelTestCase
         self::assertSame([], $missing, 'Fichiers cités qui n\'existent pas.');
     }
 
-    /** docs/arborescence.md a un lien vers chaque fichier de ces dossiers. Les fiches et les captures ont leurs propres listes. */
+    /** docs/arborescence.md a un lien vers chaque fichier du dépôt. Les fiches et les captures ont leurs propres listes. */
     public function testEveryFileIsInTheTree(): void
     {
         $tree = self::ROOT.'/docs/arborescence.md';
         $linked = array_map(fn (string $link): ?string => $this->resolve($tree, $link), $this->relativeLinks($tree));
 
-        $forgotten = [];
-        foreach (['assets', 'bin', 'config', 'docker', 'observabilite', 'src', 'templates', 'tests'] as $directory) {
+        $files = array_filter(glob(self::ROOT.'/{,.}*', \GLOB_BRACE) ?: [], is_file(...));
+        foreach (['.github', 'assets', 'bin', 'config', 'docker', 'docs', 'exploitation', 'observabilite', 'public', 'src', 'templates', 'tests', 'translations'] as $directory) {
             foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator(self::ROOT.'/'.$directory, \FilesystemIterator::SKIP_DOTS)) as $file) {
-                $path = $this->fromRoot($file->getPathname());
-                // assets/vendor est téléchargé ; « nom 2.php » est une copie d'iCloud, que Git ignore.
-                if (!str_starts_with($file->getFilename(), '.') && !str_starts_with($path, 'assets/vendor/') && 1 !== preg_match('/ \d+(?:\.\w+)?$/', $path) && !\in_array($path, $linked, true)) {
-                    $forgotten[] = $path;
-                }
+                $files[] = $file->getPathname();
             }
         }
-        self::assertSame([], $forgotten, 'Fichiers absents de docs/arborescence.md.');
+        // Ce que Git ignore : téléchargé, compilé, propre à une machine, ou copié par iCloud (« nom 2.php »). Les .gitignore des sous-dossiers
+        // ne servent qu'à garder ces dossiers dans Git.
+        $elsewhere = '~^(?:assets/vendor|public/(?:assets|bundles)|docs/formations)/|^\.env\..*local|^\.php-cs-fixer\.(?:php|cache)$|^phpunit\.xml$|(?:^|/)\.DS_Store$|/\.gitignore$| \d+(?:\.\w+)*$|^docs/arborescence\.md$~';
+        $files = array_filter(array_map($this->fromRoot(...), $files), static fn (string $path): bool => 1 !== preg_match($elsewhere, $path));
+
+        self::assertContains('.github/workflows/ci.yml', $files);
+        self::assertSame([], array_values(array_diff($files, $linked)), 'Fichiers absents de docs/arborescence.md.');
     }
 
     public function testEveryCaptureIsLightDescribedAndUsed(): void
@@ -411,8 +413,7 @@ final class DocsConsistencyTest extends KernelTestCase
         }
         $checked = 0;
         foreach ($this->markdownFiles() as $file) {
-            preg_match_all('/docker compose (?:exec(?: -T)?|run --rm|stop|start|restart|pause|unpause|port|images) ([a-z]+)\b/', self::contents($file), $used);
-            foreach ($used[1] as $service) {
+            foreach ($this->servicesCitedIn(self::contents($file)) as $service) {
                 ++$checked;
                 self::assertContains($service, $services, sprintf('%s cite le service « %s ».', $this->fromRoot($file), $service));
             }
@@ -449,18 +450,31 @@ final class DocsConsistencyTest extends KernelTestCase
     {
         $doc = $this->read('docs/ci-cd.md');
         foreach (['tests/verifier-image.sh', 'tests/verifier-pannes.sh'] as $script) {
-            $steps = preg_match_all('/^  echo "== \d+\. /m', $this->read($script));
-            self::assertGreaterThan(0, $steps);
-            self::assertSame($steps, preg_match_all('/^\| \d+ \| /m', $this->section($doc, '`'.$script.'`')), "Les étapes de $script.");
+            preg_match_all('/^  echo "== (\d+)\. (.+) =="$/m', $this->read($script), $steps, \PREG_SET_ORDER);
+            preg_match_all('/^\| (\d+) \| ([^|]+) \| [^|]+ \|$/m', $this->section($doc, '`'.$script.'`'), $rows, \PREG_SET_ORDER);
+            $numberAndTitle = static fn (array $match): array => [$match[1], $match[2]];
+            self::assertNotSame([], $steps);
+            self::assertSame(array_map($numberAndTitle, $steps), array_map($numberAndTitle, $rows), "Les étapes de $script.");
         }
         foreach ($this->yaml('.github/workflows/ci.yml')['jobs'] as $job => $settings) {
-            $section = $this->section($doc, '`'.$job.'`');
-            foreach ($settings['steps'] as $step) {
-                if (isset($step['name'])) {
-                    self::assertStringContainsString('| '.$step['name'].' |', $section, "L'étape « {$step['name']} » du job $job.");
-                }
-            }
+            preg_match_all('/^\| (?!Étape \||-)([^|]+) \| [^|]+ \|$/m', $this->section($doc, '`'.$job.'`'), $rows);
+            self::assertSame(array_values(array_filter(array_column($settings['steps'], 'name'))), $rows[1], "Les étapes du job $job.");
         }
+    }
+
+    /** Les bases des deux projets portent les mêmes noms : ce qui copie ou efface passe par le script, qui vérifie lequel est visé. */
+    public function testDataCommandsGoThroughTheScript(): void
+    {
+        $script = $this->read('exploitation/base.sh');
+        preg_match_all('/^#   bash exploitation\/base\.sh (\w+)/m', $script, $commands);
+        self::assertNotSame([], $commands[1]);
+        $all = implode("\n", array_map(self::contents(...), $this->markdownFiles()));
+        foreach ($commands[1] as $command) {
+            self::assertStringContainsString('bash exploitation/base.sh '.$command, $all);
+        }
+        preg_match_all('/base\.sh (\w+)/', $all, $cited);
+        self::assertSame([], array_values(array_diff($cited[1], $commands[1])), 'Une commande citée n\'existe pas.');
+        self::assertSame(0, preg_match('/docker compose [^\n`]*(?:down (?:--volumes|-v)\b|pg_dump|pg_restore)/', $all, $match), $match[0] ?? '');
     }
 
     /** Les chiffres que les fiches répètent. */
@@ -489,11 +503,53 @@ final class DocsConsistencyTest extends KernelTestCase
         // Le délai entre deux lectures des mesures, et la conservation.
         self::assertSame('5s', $this->yaml('observabilite/prometheus.yaml')['global']['scrape_interval']);
         self::assertStringContainsString('toutes les 5 secondes', $this->read('docs/formations/04-mesures.md'));
-        self::assertSame('24h', $this->yaml('observabilite/loki.yaml')['limits_config']['retention_period']);
-        self::assertStringContainsString('24 heures', $this->read('docs/docker.md'));
+        $retention = [
+            'prometheus' => self::firstMatch('/retention\.time=(\d+)h/', $this->read('compose.observabilite.yaml'))[1],
+            'loki' => rtrim($this->yaml('observabilite/loki.yaml')['limits_config']['retention_period'], 'h'),
+            'tempo' => rtrim($this->yaml('observabilite/tempo.yaml')['overrides']['defaults']['compaction']['block_retention'], 'h'),
+        ];
+        foreach ($retention as $service => $hours) {
+            self::assertMatchesRegularExpression("/^\\| `$service` \\|.*\\| $hours heures[^|]*\\|$/m", $this->read('docs/docker.md'), "La conservation de $service.");
+        }
     }
 
     // --- Outils.
+
+    /**
+     * Les services des commandes « docker compose », dans un bloc ou en `code`. Après exec et run vient un service, puis une commande libre ; après
+     * les autres, tous les mots qui ne sont pas des options sont des services.
+     *
+     * @return list<string>
+     */
+    private function servicesCitedIn(string $markdown): array
+    {
+        // Les options suivies d'une valeur.
+        $valued = ['-e', '--tail', '--since', '--format', '-f'];
+        $services = [];
+        preg_match_all('/docker compose ([^\n`|<>;&]+)/', $markdown, $commands);
+        foreach ($commands[1] as $command) {
+            $words = preg_split('/\s+/', trim($command)) ?: [];
+            $subcommand = null;
+            for ($i = 0; $i < \count($words); ++$i) {
+                if (str_starts_with($words[$i], '-')) {
+                    $i += \in_array($words[$i], $valued, true) ? 1 : 0;
+                } elseif (null === $subcommand) {
+                    $subcommand = $words[$i];
+                    if (!\in_array($subcommand, ['exec', 'run', 'logs', 'ps', 'up', 'stop', 'start', 'restart', 'pause', 'unpause', 'pull', 'build', 'images', 'port'], true)) {
+                        break;
+                    }
+                } else {
+                    // Dans une phrase, « docker compose » n'est pas suivi d'une commande.
+                    $services[] = $words[$i];
+                    if (\in_array($subcommand, ['exec', 'run', 'port'], true)) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        return $services;
+    }
 
     /**
      * Compare deux tableaux « nom => valeur », sans tenir compte de l'ordre.
@@ -542,7 +598,7 @@ final class DocsConsistencyTest extends KernelTestCase
     /** Un fichier de ce nom, dans un dossier suivi par Git. */
     private function existsSomewhere(string $name): bool
     {
-        foreach (['.github', 'config', 'docker', 'docs', 'observabilite', 'public', 'src', 'tests'] as $directory) {
+        foreach (['.github', 'config', 'docker', 'docs', 'exploitation', 'observabilite', 'public', 'src', 'tests'] as $directory) {
             foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator(self::ROOT.'/'.$directory, \FilesystemIterator::SKIP_DOTS)) as $file) {
                 if ($file->getFilename() === $name) {
                     return true;

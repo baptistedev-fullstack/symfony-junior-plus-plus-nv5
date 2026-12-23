@@ -95,34 +95,34 @@ Une machine Ubuntu, PHP 8.5 et un PostgreSQL pour les tests, le même que celui 
 
 Lance l'image avec [compose.prod.yaml](../compose.prod.yaml), devant une vraie base, et contrôle ce que les tests PHPUnit ne voient pas.
 
-| Étape | Ce qu'elle prouve |
-|---|---|
-| 1 | Pas de `root`, ni Composer, ni tests, ni fixtures, ni `.env` rempli |
-| 2 | Refus de démarrer sans secret, ou avec un secret du dépôt |
-| 3 | Démarre avec les seules variables documentées ; un seul port publié |
-| 4 | Compte, connexion, lien, redirection, clic compté |
-| 5 | Conteneur supprimé puis recréé : session et compteurs gardés |
-| 6 | Lecture seule, aucune capacité ; le site n'écrit que dans le dossier prévu |
-| 7 | Aucune valeur factice de la construction n'est restée |
-| 8 | Un mot de passe de base avec `@`, `;` et `%` |
-| 9 | Base redémarrée : 60 redirections sans erreur, et les limites tiennent |
-| 10 | Derrière un proxy : cookie `Secure`, adresse du visiteur |
-| 11 | Des journaux en JSON, sans rien du visiteur |
-| 12 | Traces actives : elles arrivent, et un DNS muet ne ralentit rien |
+| Étape | Son titre dans le script | Ce qu'elle prouve |
+|---|---|---|
+| 1 | Utilisateur et contenu de l'image | Pas de `root`, ni Composer, ni tests, ni fixtures, ni `.env` rempli |
+| 2 | Refus de démarrer avec un secret absent ou public | Le message dit quoi faire, sans répéter la valeur |
+| 3 | Démarrage avec les seules variables documentées, migration | La documentation suffit pour démarrer ; un seul port est publié |
+| 4 | Compte, connexion, lien, redirection | Un membre et un visiteur font leur parcours, et le clic est compté |
+| 5 | Conteneur « app » supprimé puis recréé : session et compteurs gardés | Le conteneur peut se jeter : rien d'important n'y est |
+| 6 | Lecture seule, capacités | Lecture seule, aucune capacité ; le site n'écrit que dans le dossier prévu |
+| 7 | Aucune valeur factice de la construction dans le cache | L'image lit bien ses réglages au démarrage |
+| 8 | Mot de passe de base avec « @ », « ; » et « % » | Refus expliqué si l'adresse est mal écrite, démarrage si elle est encodée |
+| 9 | Base arrêtée, puis redémarrée, en mode worker | Base redémarrée : 60 redirections sans erreur, et les limites tiennent |
+| 10 | Derrière un proxy : cookie Secure, adresse du visiteur | Chaque visiteur garde sa propre limite de connexion, et un inconnu ne choisit pas son adresse IP |
+| 11 | Journaux : du JSON, rien du visiteur | Des journaux en JSON, sans rien du visiteur |
+| 12 | Traces actives : collecte qui reçoit, puis DNS muet | Traces actives : elles arrivent, et un DNS muet ne ralentit rien |
 
 ### `tests/verifier-pannes.sh`
 
 Lance aussi les outils, provoque des pannes et regarde si le tableau de bord les montre. Il lit les calculs **dans** le fichier du tableau de bord : un panneau cassé fait échouer la CI.
 
-| Étape | Ce qu'elle prouve |
-|---|---|
-| 1 | Au repos, les panneaux vivent et rien n'est en alerte |
-| 2 | 200 adresses inconnues : le taux d'erreur reste à 0 |
-| 3 | Base arrêtée : de l'erreur à la trace, puis au journal |
-| 4 | Base redémarrée : aucune erreur, sans redémarrer le site |
-| 5 | Base figée : workers occupés, file d'attente, plantages, puis retour seul |
-| 6 | Collecte arrêtée, DNS muet, collecte figée : le site reste rapide |
-| 7 | Rien du visiteur dans Loki ni dans Tempo |
+| Étape | Son titre dans le script | Ce qu'elle prouve |
+|---|---|---|
+| 1 | Au repos | Au repos, les panneaux vivent et rien n'est en alerte |
+| 2 | 200 codes inconnus | 200 adresses inconnues : le taux d'erreur reste à 0 |
+| 3 | Base arrêtée : de l'erreur à sa cause | Base arrêtée : de l'erreur à la trace, puis au journal |
+| 4 | Base redémarrée sous des workers connectés | Base redémarrée : aucune erreur, sans redémarrer le site |
+| 5 | Base figée | Base figée : workers occupés, file d'attente, plantages, puis retour seul |
+| 6 | Collecte des traces en panne | Collecte arrêtée, DNS muet, collecte figée : le site reste rapide |
+| 7 | Rien du visiteur dans Loki ni dans Tempo | Rien du visiteur dans Loki ni dans Tempo |
 
 Les deux scripts ont leur propre projet Compose et leurs propres ports. Ils suppriment tout à la fin, même après un échec ou `Ctrl+C`. `VERIF_ETAPES="3 5"` n'en joue que certaines, `VERIF_GARDER=1` garde les conteneurs pour enquêter.
 

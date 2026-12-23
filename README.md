@@ -80,7 +80,7 @@ Si le port 8080 ou 3000 est pris, ajoutez `APP_PORT=8090` ou `GRAFANA_PORT=3001`
 docker compose down
 ```
 
-Les données restent : `docker compose up -d --wait` les retrouve. `docker compose down --volumes` supprime aussi la base, donc les comptes et les liens. Mettre à jour, revenir en arrière, sauvegarder : voir [exploitation.md](docs/exploitation.md).
+Les données restent : `docker compose up -d --wait` les retrouve. Mettre à jour, revenir en arrière, sauvegarder, tout effacer : voir [exploitation.md](docs/exploitation.md).
 
 ### Construire l'image soi-même
 

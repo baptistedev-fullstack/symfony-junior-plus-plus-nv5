@@ -91,7 +91,7 @@ docker compose exec app grep -E 'CapBnd|NoNewPrivs' /proc/1/status
 
 La première commande est refusée : « Read-only file system ». La seconde montre des capacités à zéro, et `NoNewPrivs` à 1.
 
-Un serveur a quand même besoin d'écrire un peu. Quatre dossiers sont montés **en mémoire** (`tmpfs`) : `/tmp`, `/data` et `/config` pour Caddy, et `var/cache/prod/pools` pour le cache interne de Symfony. Ils disparaissent avec le conteneur. Le vérificateur compare aussi ce que le site écrit à cette liste : une écriture de plus le fait échouer.
+Un serveur a quand même besoin d'écrire un peu. Quatre dossiers sont montés **en mémoire** (`tmpfs`) : `/tmp`, `/data` et `/config` pour Caddy, et `var/cache/prod/pools` pour le cache interne de Symfony. Ils disparaissent avec le conteneur. Le dernier garde par exemple l'analyse des requêtes DQL, le langage de requêtes de Doctrine : elle est donc refaite après chaque remplacement du conteneur, à la première visite de chaque page de membre. Le vérificateur compare aussi ce que le site écrit à cette liste : une écriture de plus le fait échouer.
 
 ## Le contrôle de vie
 

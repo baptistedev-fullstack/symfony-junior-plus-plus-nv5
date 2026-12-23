@@ -1,6 +1,6 @@
 # Versions
 
-Les versions de ce niveau. [DocsConsistencyTest](../tests/Docs/DocsConsistencyTest.php) compare ce document à [composer.lock](../composer.lock), au [Dockerfile](../Dockerfile), aux fichiers Compose et à [ci.yml](../.github/workflows/ci.yml) : il échoue si une version ne correspond plus.
+Les versions de ce niveau. [DocsConsistencyTest](../tests/Docs/DocsConsistencyTest.php) compare ce document à [composer.lock](../composer.lock), au [Dockerfile](../Dockerfile), aux fichiers Compose et à [ci.yml](../.github/workflows/ci.yml) : il échoue si une version ne correspond plus. Une seule lui échappe, celle de Caddy, relevée à la main dans l'image.
 
 Pour lire une contrainte comme `8.2.*` ou `^3.8`, voir [la fiche sur Composer](https://github.com/baptistedev-fullstack/symfony-debutant-nv1/blob/main/docs/formations/02-composer-et-flex.md).
 
@@ -11,7 +11,7 @@ Pour lire une contrainte comme `8.2.*` ou `^3.8`, voir [la fiche sur Composer](h
 | PHP | 8.5.12 | Le langage. Version de l'image, et minimum exigé par `composer.json` |
 | Symfony | 8.2.* | Le framework |
 | FrankenPHP | 1.13.5 | Le serveur web et PHP. La 1.14.2 existe, mais sans étiquette pour PHP 8.5.12 au moment du choix |
-| Caddy | 2.11.9 | Le serveur web à l'intérieur de FrankenPHP (`frankenphp version`) |
+| Caddy | 2.11.9 | Le serveur web à l'intérieur de FrankenPHP (`frankenphp version`, non comparée par le test) |
 | Extension opentelemetry | 1.5.0 | Les traces ([fiche 6](formations/06-traces.md)). Absente de votre machine sans doute, présente dans l'image |
 
 ## Images épinglées par digest

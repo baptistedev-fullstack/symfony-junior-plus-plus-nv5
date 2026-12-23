@@ -28,7 +28,7 @@ Tout part sur la **sortie d'erreur** du programme, jamais dans un fichier. Un fi
 
 Chaque ligne a un niveau. Le réglage de production, dans [monolog.yaml](../../config/packages/monolog.yaml), garde ce qui est au moins `warning` (avertissement).
 
-**Nouveau en Symfony 8.2 : une erreur 4xx est notée `warning`, et non plus `error`.** Une adresse inconnue n'est pas une panne du site. Avant, chaque robot remplissait le journal des erreurs, et les vraies s'y noyaient. Le panneau « Dernières erreurs (journaux) » ne garde que `ERROR` et au-dessus : les 404 n'y sont pas.
+**Nouveau en Symfony 8.2 : une erreur 4xx est notée `warning`, et non plus `error`.** Une adresse inconnue n'est pas une panne du site. Avant, chaque robot remplissait le journal des erreurs, et les vraies s'y noyaient. Le panneau « Dernières erreurs (journaux) » montre les lignes de Symfony à partir de `ERROR`, les erreurs de Caddy et les envois de traces impossibles. Les 404 n'y sont pas.
 
 Un piège rencontré ici : exclure un canal trop bavard. Le cache écrivait un avertissement à chaque page. Il avait d'abord été coupé du journal, ce qui cachait aussi les vraies pannes du cache, dont celle de [la fiche 2](02-configurer-par-l-environnement.md#une-nouveauté-essayée-puis-écartée). La bonne correction était de supprimer la **cause** des avertissements, pas les avertissements.
 

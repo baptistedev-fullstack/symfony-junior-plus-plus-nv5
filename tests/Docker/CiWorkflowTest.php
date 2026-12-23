@@ -562,7 +562,7 @@ class CiWorkflowTest extends TestCase
     public static function scripts(): array
     {
         $scripts = [];
-        foreach (glob(self::ROOT.'/tests/*.sh') ?: [] as $path) {
+        foreach (glob(self::ROOT.'/{tests,exploitation}/*.sh', \GLOB_BRACE) ?: [] as $path) {
             $scripts[basename($path)] = [$path];
         }
 
