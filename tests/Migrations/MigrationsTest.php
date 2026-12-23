@@ -15,8 +15,8 @@ class MigrationsTest extends KernelTestCase
 {
     public function testEveryMigrationCanBeUndoneAndPlayedAgain(): void
     {
-        $before = $this->columns();
-        $this->assertContains('link.target character varying', $before);
+        $before = $this->schema();
+        $this->assertContains('link.target : varchar(2048), obligatoire', $before);
 
         // Deux noyaux, comme deux commandes lancées à la main : Doctrine ne rejoue pas une migration déjà jouée par le même objet. Créés avant le retour
         // en arrière : en changeant de noyau, le test vide cache_items, qui n'existe plus ensuite.
@@ -24,10 +24,10 @@ class MigrationsTest extends KernelTestCase
         $redo = $this->migrateCommand();
 
         $this->assertSame(0, $undo->execute(['version' => 'first'], ['interactive' => false]), $undo->getDisplay());
-        $this->assertSame([], preg_grep('/^doctrine_migration_versions\./', $this->columns(), \PREG_GREP_INVERT), 'Il ne reste que le registre des migrations.');
+        $this->assertSame([], preg_grep('/^doctrine_migration_versions\b/', $this->schema(), \PREG_GREP_INVERT), 'Il ne reste que le registre des migrations.');
 
         $this->assertSame(0, $redo->execute(['version' => 'latest'], ['interactive' => false]), $redo->getDisplay());
-        $this->assertSame($before, $this->columns());
+        $this->assertSame($before, $this->schema());
     }
 
     private function migrateCommand(): CommandTester
@@ -36,14 +36,23 @@ class MigrationsTest extends KernelTestCase
     }
 
     /**
-     * Les colonnes de la base, dans l'ordre alphabétique : « table.colonne type ».
+     * Ce que contient la base : une ligne par colonne, par index et par contrainte, chacune précédée du nom de sa table.
      *
      * @return list<string>
      */
-    private function columns(): array
+    private function schema(): array
     {
-        return array_map(strval(...), self::getContainer()->get(Connection::class)->fetchFirstColumn(
-            "SELECT table_name || '.' || column_name || ' ' || data_type FROM information_schema.columns WHERE table_schema = 'public' ORDER BY 1",
-        ));
+        $lines = self::getContainer()->get(Connection::class)->fetchFirstColumn(<<<'SQL'
+            SELECT table_name || '.' || column_name || ' : ' || udt_name || COALESCE('(' || character_maximum_length || ')', '')
+                || CASE is_nullable WHEN 'NO' THEN ', obligatoire' ELSE '' END || COALESCE(', défaut ' || column_default, '') || CASE is_identity WHEN 'YES' THEN ', numéroté' ELSE '' END
+            FROM information_schema.columns WHERE table_schema = 'public'
+            UNION ALL
+            SELECT tablename || ' index : ' || indexdef FROM pg_indexes WHERE schemaname = 'public'
+            UNION ALL
+            SELECT conrelid::regclass || ' contrainte : ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace = 'public'::regnamespace
+            ORDER BY 1
+            SQL);
+
+        return array_map(strval(...), $lines);
     }
 }
