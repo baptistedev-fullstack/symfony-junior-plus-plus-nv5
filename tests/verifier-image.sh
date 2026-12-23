@@ -112,15 +112,26 @@ essai_connexion_de() {
   essai_connexion "$2" "$1-$2@example.com"
 }
 
+# Une requête de la session en préparation, qui doit répondre ce statut ; sinon le script s'arrête et dit pourquoi (statut, ou code et message de curl).
+# requete_session <description> <statut attendu> <options de curl et adresse>
+requete_session() {
+  etape_session="$1"
+  attendu_session="$2"
+  shift 2
+  statut_session="$(curl --silent --show-error --max-time 15 --cookie "$base_session.jar" --cookie-jar "$base_session.jar" --output "$base_session.page" \
+    --write-out '%{http_code}' "$@" 2> "$base_session.erreur")" || echec "$etape_session : curl a échoué (code $?)" "$(cat "$base_session.erreur")"
+  [ "$statut_session" = "$attendu_session" ] || echec "$etape_session" "attendu : $attendu_session" "reçu    : $statut_session"
+}
+
 # Une session du membre et le jeton de son formulaire de lien, prêts pour un seul envoi. ouvrir_session <n>
 ouvrir_session() {
   base_session="$dossier/session-$1"
   rm -f "$base_session".*
-  curl --silent --max-time 15 --cookie-jar "$base_session.jar" --output "$base_session.page" "$site/connexion"
+  requete_session "session $1 : page de connexion" 200 "$site/connexion"
   jeton_session="$(sed -n 's/.*name="_csrf_token"[^>]*value="\([^"]*\)".*/\1/p' "$base_session.page" | head -n 1)"
-  curl --silent --max-time 15 --cookie "$base_session.jar" --cookie-jar "$base_session.jar" --header "Origin: $site" --output /dev/null \
+  requete_session "session $1 : envoi du formulaire de connexion" 302 --header "Origin: $site" \
     --data-urlencode "_username=$email" --data-urlencode "_password=$MEMBER_PASSWORD" --data-urlencode "_csrf_token=$jeton_session" "$site/connexion"
-  curl --silent --max-time 15 --cookie "$base_session.jar" --output "$base_session.page" "$site/liens"
+  requete_session "session $1 : liste des liens (302 : le membre n'est pas connecté)" 200 "$site/liens"
   sed -n 's/.*name="link\[_token\]"[^>]*value="\([^"]*\)".*/\1/p' "$base_session.page" | head -n 1 > "$base_session.jeton"
 }
 
