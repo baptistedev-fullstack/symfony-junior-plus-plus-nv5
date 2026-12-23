@@ -30,13 +30,15 @@
 #      adresse qui n'est pas de confiance ne choisit pas son adresse IP : les deux visiteurs partagent une seule limite.
 #  11. les journaux : du JSON, une 404 en « warning » ; ni adresse IP, ni navigateur, ni Referer, ni cookie, ni email, ni mot de passe, ni
 #      destination, ni chaîne de requête du visiteur ; aucun avertissement du cache, sauf quand son
-#      stockage échoue ; traces coupées par défaut : pas de X-Trace-Id ni de trace_id.
+#      stockage échoue ; traces coupées par défaut : pas de X-Trace-Id ni de trace_id ;
+#  12. traces actives : avec une collecte qui reçoit, la trace de chaque réponse lui parvient et rien du Referer n'y est ; avec une collecte au
+#      nom inconnu et un DNS qui ne répond pas, 200 redirections sans une erreur, en moins d'une seconde chacune.
 #
 # Chaque contrôle est affiché. Le premier écart arrête le script (code 1) avec la valeur attendue et la valeur reçue. À la fin, même après
 # un échec ou Ctrl+C, il supprime ses conteneurs, ses volumes et ses réseaux, puis vérifie qu'il n'en reste rien.
 #
 # Variables : VERIF_PROJET (junior-plus-plus-nv5-verif, éventuellement suivi de -[a-z0-9]+ ; par défaut un nom unique), VERIF_ETAPES (les
-# étapes à jouer, au moins une, par exemple « 1 2 » ; toutes par défaut ; les étapes 4 à 11 demandent la 3, les 6, 9 et 11 aussi la 4),
+# étapes à jouer, au moins une, par exemple « 1 2 » ; toutes par défaut ; les étapes 4 à 12 demandent la 3, les 6, 9, 11 et 12 aussi la 4),
 # VERIF_GARDER=1 (ne supprime rien, pour enquêter).
 # Compatible bash 3.2 (macOS) et bash 5. Demande docker compose 2.24 ou plus, curl, awk, od, openssl.
 set -u
@@ -49,7 +51,7 @@ cd "$(dirname "$0")/.." || exit 1
 image="${1:-}"
 projet="${VERIF_PROJET:-junior-plus-plus-nv5-verif-$$$RANDOM}"
 projet_mdp="$projet-mdp"
-etapes="${VERIF_ETAPES:-1 2 3 4 5 6 7 8 9 10 11}"
+etapes="${VERIF_ETAPES:-1 2 3 4 5 6 7 8 9 10 11 12}"
 
 if [ -z "$image" ]; then
   echo "Usage : bash tests/verifier-image.sh <image>" >&2
@@ -63,8 +65,8 @@ fi
 nombre_etapes=0
 for etape in $etapes; do
   case "$etape" in
-    [1-9] | 10 | 11) nombre_etapes=$((nombre_etapes + 1)) ;;
-    *) echo "ÉCHEC : VERIF_ETAPES ne contient que des numéros de 1 à 11, reçu « $etapes »." >&2; exit 1 ;;
+    [1-9] | 1[0-2]) nombre_etapes=$((nombre_etapes + 1)) ;;
+    *) echo "ÉCHEC : VERIF_ETAPES ne contient que des numéros de 1 à 12, reçu « $etapes »." >&2; exit 1 ;;
   esac
 done
 if [ "$nombre_etapes" -eq 0 ]; then
@@ -890,7 +892,23 @@ if etape_jouee 11; then
       --cookie MARQUE-COOKIE=1 --dump-header "$dossier/entetes" --output /dev/null "$site$chemin?q=MARQUE-REQUETE" || echec "GET $chemin : curl a échoué."
     verifier "$chemin : pas d'en-tête X-Trace-Id, les traces sont coupées par défaut" "" "$(entete X-Trace-Id)"
   done
+  # Le même Referer dans un POST sans Origin : Caddy ne le laisse passer que pour les deux adresses dont le formulaire en a besoin, à la lettre près.
+  for chemin in /adresse/envoi-inconnu /CONNEXION //connexion /connexion/; do
+    curl --silent --max-time 15 --path-as-is --referer https://marque-referer.example/ --data x=1 --output /dev/null "$site$chemin" || echec "POST $chemin : curl a échoué."
+  done
+  for referer in "$site/connexion" https://marque-referer.example/; do
+    curl --silent --max-time 15 --cookie-jar "$dossier/jar-referer" --output "$dossier/corps" "$site/connexion"
+    curl --silent --max-time 15 --cookie "$dossier/jar-referer" --cookie-jar "$dossier/jar-referer" --referer "$referer" --output /dev/null \
+      --data-urlencode "_username=referer11@example.com" --data-urlencode "_password=mauvais" --data-urlencode "_csrf_token=$(champ _csrf_token)" "$site/connexion"
+    curl --silent --max-time 15 --cookie "$dossier/jar-referer" --output "$dossier/corps" "$site/connexion"
+    if [ "$referer" = "$site/connexion" ]; then
+      verifier_contient "connexion sans Origin, Referer du site : le formulaire est lu" "Identifiants invalides" "$(cat "$dossier/corps")"
+    else
+      verifier_contient "connexion sans Origin, Referer d'un autre site : le jeton est refusé" "Jeton CSRF invalide" "$(cat "$dossier/corps")"
+    fi
+  done
   journaux="$(dc logs --no-color --no-log-prefix app 2>&1)"
+  verifier "les quatre POST sans Origin sont au journal de Symfony" 4 "$(printf '%s\n' "$journaux" | grep '"channel":"request"' | grep -c '\\"POST http')"
   verifier "lignes du journal qui ne sont pas du JSON" 0 "$(printf '%s\n' "$journaux" | grep -cv '^{.*}$')"
   # Les contrôles : les deux requêtes sont bien au journal, sans quoi l'absence des marques ne prouverait rien.
   verifier "le journal d'accès garde l'adresse demandée, sans ce qui suit « ? »" 1 "$(printf '%s\n' "$journaux" | grep '"logger":"http.log.access"' | grep -c "\"uri\":\"/$code_lien\"")"
@@ -909,6 +927,76 @@ if etape_jouee 11; then
   echo "OK : un compteur qui ne s'écrit pas est au journal, en « warning »"
   verifier_sans "l'email de cet essai dans les journaux" "panne11@example.com" "$journaux"
   fin_phase "11 journaux" "$debut"
+fi
+
+# ---------------------------------------------------------------------------------------------------------- 12
+if etape_jouee 12; then
+  echo "== 12. Traces actives : collecte qui reçoit, puis DNS muet =="
+  debut=$SECONDS
+  [ -n "${code_lien:-}" ] || echec "l'étape 12 demande l'étape 4 (son lien sert aux redirections)."
+  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(dc ps -q app)" > "$dossier/env-traces" || echec "docker inspect du conteneur « app » a échoué."
+  site_principal="$site"
+  # site_trace <nom> <collecte> [<option de docker run>...] : un conteneur du site, traces actives, quatre workers, sur la base du projet.
+  site_trace() {
+    nom_trace="$prefixe_run-$1"
+    collecte="$2"
+    shift 2
+    port_trace="$(port_libre)" || echec "aucun port libre entre 18000 et 18999."
+    docker run -d --name "$nom_trace" --label "$etiquette_run" --network "${projet}_default" --env-file "$dossier/env-traces" \
+      -e OTEL_PHP_AUTOLOAD_ENABLED=true -e "OTEL_EXPORTER_OTLP_ENDPOINT=$collecte" -e "FRANKENPHP_CONFIG=worker ./public/index.php 4" \
+      -p "127.0.0.1:$port_trace:8080" "$@" "$image" > "$dossier/trace" 2>&1 || { cat "$dossier/trace" >&2; echec "le conteneur « $nom_trace » n'a pas démarré."; }
+    site="http://127.0.0.1:$port_trace"
+    depart=$SECONDS
+    until curl --silent --fail --max-time 10 --output /dev/null "$site/sante/vivant"; do
+      [ $((SECONDS - depart)) -lt 60 ] || echec "le conteneur « $nom_trace » ne répond pas en 60 secondes."
+      sleep 1
+    done
+  }
+  # a. Une collecte qui reçoit : tests/Telemetry/collector.php, lancé par le PHP de l'image. Il écrit le contenu reçu en hexadécimal.
+  docker run -d --name "$prefixe_run-collecte" --label "$etiquette_run" --network "${projet}_default" --network-alias collecte \
+    -v "$PWD/tests/Telemetry/collector.php:/collector.php:ro" --entrypoint php "$image" /collector.php 200 0.0.0.0:4318 > "$dossier/trace" 2>&1 \
+    || { cat "$dossier/trace" >&2; echec "la fausse collecte n'a pas démarré."; }
+  site_trace traces http://collecte:4318
+  : > "$dossier/identifiants"
+  for essai in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; do
+    curl --silent --max-time 15 --header 'traceparent: 00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-00' --dump-header "$dossier/entetes" --output /dev/null "$site/$code_lien"
+    entete X-Trace-Id >> "$dossier/identifiants"
+  done
+  curl --silent --max-time 15 --referer https://marque-referer.example/ --data x=1 --dump-header "$dossier/entetes" --output /dev/null "$site/adresse/envoi-inconnu"
+  identifiant_404="$(entete X-Trace-Id)"
+  echo "$identifiant_404" >> "$dossier/identifiants"
+  verifier "réponses avec leur propre X-Trace-Id (celui du visiteur est ignoré)" 20 "$(grep -v a\\{32\\} "$dossier/identifiants" | grep -E '^[0-9a-f]{32}$' | sort -u | wc -l | tr -d ' ')"
+  sleep 2
+  recu="$(docker logs "$prefixe_run-collecte" 2>&1)"
+  arrivees=0
+  while read -r identifiant; do
+    case "$recu" in *"$identifiant"*) arrivees=$((arrivees + 1)) ;; esac
+  done < "$dossier/identifiants"
+  verifier "traces reçues par la collecte, deux secondes après la dernière requête" 20 "$arrivees"
+  hexa() {
+    printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n'
+  }
+  verifier_contient "la trace de la 404 porte l'adresse demandée (contrôle de la recherche)" "$(hexa envoi-inconnu)" "$recu"
+  verifier_sans "le Referer dans les traces" "$(hexa marque-referer)" "$recu"
+  verifier_sans "la destination dans les traces" "$(hexa "${cible##*/}")" "$recu"
+  journaux="$(docker logs "$nom_trace" 2>&1)"
+  verifier "la 404 est au journal avec l'identifiant de sa trace" 1 "$(printf '%s\n' "$journaux" | grep '"level_name":"WARNING"' | grep -c "\"trace_id\":\"$identifiant_404\"")"
+  verifier "messages d'OpenTelemetry avec une collecte qui reçoit" 0 "$(printf '%s\n' "$journaux" | grep -c 'OpenTelemetry')"
+
+  # b. Le nom de la collecte n'existe pas et le DNS ne répond pas (192.0.2.1, adresse réservée à la documentation) : c'est ce qui arrive hors ligne
+  # quand le conteneur de la collecte est arrêté. curl attendrait la fin de la recherche du nom, bien au-delà du délai de l'envoi.
+  site_trace muet http://collecte-inconnue:4318 --dns 192.0.2.1
+  borne 2 docker exec "$nom_trace" getent hosts collecte-inconnue > /dev/null 2>&1
+  verifier "le contrôle : dans ce conteneur, une recherche de nom ne finit pas en 2 secondes (code de « borne »)" 124 "$?"
+  seq 1 200 | xargs -P 8 -I{} curl --silent --max-time 30 --output /dev/null --write-out '%{http_code} %{time_total}\n' "$site/$code_lien" > "$dossier/muet"
+  verifier "DNS muet : redirections réussies sur 200, à 8 de front" 200 "$(grep -c '^302 ' "$dossier/muet")"
+  verifier "DNS muet : réponses en une seconde ou plus" 0 "$(awk '$2 >= 1' "$dossier/muet" | wc -l | tr -d ' ')"
+  echo "OK : la plus lente en $(awk '{ print $2 }' "$dossier/muet" | sort -n | tail -n 1) s"
+  tentatives="$(docker logs "$nom_trace" 2>&1 | grep -c -E 'Envoi des traces impossible \((Timeout|Transport)Exception\)')"
+  [ "$tentatives" -ge 1 ] || echec "aucun envoi n'a été tenté : la rapidité ne prouverait rien."
+  echo "OK : $tentatives envois tentés et abandonnés, avec leur cause au journal"
+  site="$site_principal"
+  fin_phase "12 traces actives" "$debut"
 fi
 
 echo
