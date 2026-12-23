@@ -10,6 +10,7 @@ use Monolog\LogRecord;
 use OpenTelemetry\API\Common\Time\Clock;
 use OpenTelemetry\API\Instrumentation\Configurator;
 use OpenTelemetry\Context\ScopeInterface;
+use OpenTelemetry\SDK\Trace\SpanDataInterface;
 use OpenTelemetry\SDK\Trace\SpanExporter\InMemoryExporter;
 use OpenTelemetry\SDK\Trace\SpanProcessor\BatchSpanProcessor;
 use OpenTelemetry\SDK\Trace\TracerProvider;
@@ -18,7 +19,8 @@ use OpenTelemetry\SDK\Trace\TracerProviderInterface;
 /**
  * Un même identifiant relie la réponse, les journaux et la trace d'une requête.
  *
- * L'extension manque sur la machine de développement : le span que l'instrumentation de Symfony ouvrirait est ouvert ici par le SDK.
+ * Sur la machine de développement, l'extension manque : le span que l'instrumentation de Symfony ouvrirait est ouvert ici par le SDK. Dans l'image
+ * « dev », elle est là : chaque requête ouvre aussi le sien, comme en production.
  */
 class TraceIdTest extends LinkWebTestCase
 {
@@ -39,11 +41,16 @@ class TraceIdTest extends LinkWebTestCase
 
     protected function tearDown(): void
     {
+        $this->stopTracing();
+        parent::tearDown();
+    }
+
+    private function stopTracing(): void
+    {
         foreach (array_reverse($this->scopes) as $scope) {
             $scope->detach();
         }
         $this->scopes = [];
-        parent::tearDown();
     }
 
     public function testLogsAndResponsesCarryTheTraceId(): void
@@ -86,6 +93,8 @@ class TraceIdTest extends LinkWebTestCase
 
     public function testWithoutAnActiveTraceNothingIsAdded(): void
     {
+        $this->stopTracing(); // Avec l'extension, la requête ouvrirait sa propre trace.
+
         $this->client->request('GET', '/zzzzzzz');
 
         $this->assertResponseNotHasHeader('X-Trace-Id');
@@ -103,7 +112,8 @@ class TraceIdTest extends LinkWebTestCase
 
         $this->client->request('GET', '/sante/vivant');
 
-        $this->assertCount(1, $this->exported->getSpans(), 'Sans envoi forcé, il attendrait la requête suivante.');
+        $sent = array_map(static fn (SpanDataInterface $span): string => $span->getName(), $this->exported->getSpans());
+        $this->assertContains('en attente', $sent, 'Sans envoi forcé, il attendrait la requête suivante.');
     }
 
     public function testA404IsAWarningAndA500AnError(): void
