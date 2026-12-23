@@ -20,8 +20,8 @@ class DailyClick
 
     public function __construct(
         #[ORM\Id]
+        // Pas de JoinColumn(nullable: false) : une colonne qui fait partie de la clé primaire n'est jamais nulle, et l'ORM le sait.
         #[ORM\ManyToOne]
-        #[ORM\JoinColumn(nullable: false)]
         private readonly Link $link,
         #[ORM\Id]
         #[ORM\Column(type: Types::DATE_IMMUTABLE)]

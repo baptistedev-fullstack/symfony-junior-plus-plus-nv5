@@ -464,6 +464,7 @@ if etape_jouee 6; then
   verifier "/proc/1/status : Uid" "Uid: 10001 10001 10001 10001" "$(printf '%s\n' "$etat" | grep '^Uid:')"
   verifier "le processus 1 est le serveur" "frankenphp" "$(dc exec -T app cat /proc/1/comm)"
   # Les pages des étapes précédentes (connexion, liste, statistiques, redirection, 404) ont tourné sans rien écrire dans /app : aucune écriture refusée.
+  verifier "dépréciations dans le journal du site (démarrage, connexion, création, redirection, statistiques)" 0 "$(dc logs --no-color app migrate 2>&1 | grep -ci 'deprecat')"
   verifier "écritures refusées dans le journal du site" 0 "$(dc logs --no-color app 2>&1 | grep -ciE 'read-only file system|is not writable|permission denied')"
   fin_phase "6 lecture seule et capacités" "$debut"
 fi
