@@ -237,6 +237,28 @@ class ObservabilityConfigTest extends TestCase
         $this->assertStringContainsString('block_retention: 24h', $this->file('observabilite/tempo.yaml'));
     }
 
+    /**
+     * Relevé avec 24 h de données : sans bornes, 25 calculs lourds demandés par Grafana, sans compte, prenaient 5,8 Go. Une courbe du tableau
+     * de bord lit 509 000 points au plus sur 24 h (un point par minute).
+     */
+    public function testAVisitorOfGrafanaCannotExhaustTheMachineWithQueries(): void
+    {
+        $prometheus = $this->services('compose.observabilite.yaml')['prometheus'];
+
+        $this->assertContains('--query.timeout=10s', $prometheus['command']);
+        $this->assertContains('--query.max-concurrency=4', $prometheus['command']);
+        $this->assertContains('--query.max-samples=2000000', $prometheus['command']);
+        $this->assertSame('512m', $prometheus['mem_limit'] ?? null);
+    }
+
+    /** Sur 15 minutes, la fenêtre couvre quatre points : un seul plantage y compte plusieurs fois. */
+    public function testTheCrashPanelSaysThatACrashCanCountInSeveralPoints(): void
+    {
+        $descriptions = array_column($this->panels(), 'description', 'title');
+
+        $this->assertStringContainsString('un même plantage peut compter dans plusieurs points', $descriptions['Plantages de workers']);
+    }
+
     public function testAlloyRemovesTheVisitorFromTheTraces(): void
     {
         $alloy = $this->file('observabilite/config.alloy');

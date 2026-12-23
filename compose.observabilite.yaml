@@ -40,6 +40,11 @@ services:
       # La première limite atteinte l'emporte : l'âge seul ne borne pas la place prise sur le disque.
       - --storage.tsdb.retention.time=24h
       - --storage.tsdb.retention.size=1GB
+      # Grafana est sans compte : un visiteur peut demander n'importe quel calcul. Ces trois bornes refusent les plus lourds et font attendre les
+      # autres. Le tableau de bord sur 24 h lit 0,5 million de points au plus par courbe, en 2 secondes.
+      - --query.timeout=10s
+      - --query.max-concurrency=4
+      - --query.max-samples=2000000
       - --log.level=warn
       # Tempo écrit ici les durées par route.
       - --web.enable-remote-write-receiver
@@ -47,6 +52,8 @@ services:
       # created-timestamp-zero-ingestion : un compteur qui naît part de zéro. Sans elle, la première 5xx ou le premier plantage d'un worker
       # ne se verrait pas : la série apparaît avec la valeur 1, et Prometheus ne voit aucune hausse.
       - --enable-feature=exemplar-storage,created-timestamp-zero-ingestion
+    # Dernier recours si les bornes ci-dessus ne suffisent pas : le conteneur est arrêté puis relancé, la machine n'est pas étouffée.
+    mem_limit: 512m
     volumes:
       - ./observabilite/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
       - prometheus_data:/prometheus
