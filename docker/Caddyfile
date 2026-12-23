@@ -1,0 +1,38 @@
+# Configuration du serveur de l'image : FrankenPHP (Caddy), deux ports.
+#   8080 : le site (HTTP simple ; le HTTPS est assuré par un proxy devant le conteneur) ;
+#   9180 : /metrics seul, pour Prometheus. Ce port n'est jamais publié sur la machine (compose.prod.yaml).
+# Le fichier remplace celui de l'image dunglas/frankenphp : plus de nom de domaine, de dossier Caddyfile.d ni de variables CADDY_*.
+{
+	# L'API d'administration de Caddy permettrait de changer la configuration à chaud : elle n'est pas lancée.
+	admin off
+
+	# Les mesures de Caddy (caddy_http_*) et de FrankenPHP (frankenphp_*), lues sur le port 9180.
+	metrics
+
+	frankenphp {
+		# Le mode de FrankenPHP vient de l'environnement : « worker ./public/index.php » par défaut (Dockerfile),
+		# une autre valeur (vide : mode classique) pour comparer. Une seule ligne, car le texte est repris tel quel.
+		{$FRANKENPHP_CONFIG}
+
+		# Une requête qui attend un fil PHP libre plus de 5 secondes reçoit une erreur 5xx, au lieu d'attendre sans fin
+		# quand tous les fils sont bloqués (base de données figée, par exemple).
+		max_wait_time 5s
+	}
+}
+
+:8080 {
+	root /app/public
+	encode zstd br gzip
+	php_server
+}
+
+:9180 {
+	handle /metrics {
+		metrics
+	}
+
+	# Sans cette réponse, Caddy répondrait 200 et un corps vide à toute autre adresse.
+	handle {
+		respond 404
+	}
+}

@@ -1,8 +1,30 @@
 # Le « + » du dossier est refusé dans un nom de projet Compose.
 name: junior-plus-plus-nv5
 
-# Un seul service à ce stade : la base. Le site tourne par la Symfony CLI (`symfony serve`), qui lit le port choisi par Docker.
+# Le développement : la base, et l'image « dev » (profil « app », jamais lancée par `docker compose up`). Le site tourne d'ordinaire par
+# la Symfony CLI (`symfony serve`), qui lit le port choisi par Docker. L'image de production, elle, se lance par compose.prod.yaml.
 services:
+  # L'image de développement et de CI (cible « dev » du Dockerfile) : `docker compose run --rm app php bin/phpunit`.
+  app:
+    profiles: ["app"]
+    build:
+      context: .
+      target: dev
+    image: junior-plus-plus-nv5-dev
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    environment:
+      DATABASE_URL: "postgresql://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-!ChangeMe!}@database:5432/${POSTGRES_DB:-app}?serverVersion=16&charset=utf8"
+      # .env construit APP_CACHE_DSN avec ces variables, que la Symfony CLI donne sur la machine hôte.
+      PGHOST: database
+      PGPORT: "5432"
+      PGDATABASE: ${POSTGRES_DB:-app}
+      PGUSER: ${POSTGRES_USER:-app}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-!ChangeMe!}
+    depends_on:
+      database:
+        condition: service_healthy
+
 ###> doctrine/doctrine-bundle ###
   database:
     # Épinglée par digest (l'index multi-architecture) ; l'étiquette est postgres:16-alpine.
