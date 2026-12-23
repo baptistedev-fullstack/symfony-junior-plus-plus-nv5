@@ -3,7 +3,8 @@
 #
 # Mesure la vitesse des redirections de l'image de production : FrankenPHP en mode classique et en mode worker, sans et avec les traces.
 # Huit fils PHP dans les deux modes, 3 000 redirections à huit de front par passage (ab), après un échauffement ; trois passages, dont la médiane
-# est gardée. Le résultat est un tableau Markdown, avec la machine et les versions.
+# est gardée. L'ordre des quatre cas change d'un passage à l'autre : une machine qui ralentit peu à peu ne pénalise pas toujours le même. Le
+# résultat est un tableau Markdown, avec la machine et les versions. Compter cinq à six minutes.
 #
 # Les chiffres ne valent que pour la machine qui les donne : ce script n'est pas dans la CI et ne fixe aucun seuil.
 #
@@ -70,16 +71,19 @@ traces_arrivees() {
   [ "${vu%% *}" -ge $(($1 * 95 / 100)) ]
 }
 
-# mesurer <mode> <traces : oui ou non> : ajoute une ligne au tableau.
+# mesurer <passage> <mode> <traces : oui ou non> : un passage. Résultats dans les fichiers passages-<mode>-<traces> et traces-<mode>-<traces>.
 mesurer() {
-  echo "== Mode $1, traces : $2 =="
-  if [ "$1" = worker ]; then
+  passage="$1"
+  mode="$2"
+  traces="$3"
+  echo "== Passage $passage : mode $mode, traces : $traces =="
+  if [ "$mode" = worker ]; then
     FRANKENPHP_CONFIG="worker ./public/index.php $fils"
   else
     FRANKENPHP_CONFIG="num_threads $fils"
   fi
   export FRANKENPHP_CONFIG
-  printf 'services: {app: {environment: {OTEL_PHP_AUTOLOAD_ENABLED: "%s"}}}\n' "$([ "$2" = oui ] && echo true || echo false)" > "$dossier/traces.yaml"
+  printf 'services: {app: {environment: {OTEL_PHP_AUTOLOAD_ENABLED: "%s"}}}\n' "$([ "$traces" = oui ] && echo true || echo false)" > "$dossier/traces.yaml"
   borne 300 dc up -d --wait > "$dossier/up" 2>&1 || { code_borne=$?; tail -n 20 "$dossier/up" >&2; apres_borne "$code_borne" "docker compose up" 300; echec "docker compose up a échoué (code $code_borne)."; }
   if [ "$(sql "SELECT count(*) FROM link")" = 0 ]; then
     sql "INSERT INTO member (password, email, display_name) VALUES ('x', 'mesure@example.com', 'x');
@@ -87,7 +91,7 @@ mesurer() {
   fi
 
   # Les fils qui répondent : tous en mode classique ; les workers en mode worker (FrankenPHP garde un fil de plus, qui ne sert aucune requête ici).
-  if [ "$1" = worker ]; then
+  if [ "$mode" = worker ]; then
     verifier "workers annoncés par FrankenPHP" "$fils" "$(mesure 'frankenphp_total_workers')"
   else
     verifier "fils PHP annoncés par FrankenPHP" "$fils" "$(mesure 'frankenphp_total_threads')"
@@ -96,36 +100,38 @@ mesurer() {
 
   traces_avant="$(traces_recues)"
   identifiant="$(curl --silent --max-time 15 --dump-header "$dossier/entetes" --output /dev/null "$site/$code_lien"; entete X-Trace-Id)"
-  [ "$2" = oui ] && attendu=oui || attendu=non
+  [ "$traces" = oui ] && attendu=oui || attendu=non
   verifier "les réponses portent un X-Trace-Id" "$attendu" "$([ -n "$identifiant" ] && echo oui || echo non)"
 
   lancer_ab 1000
-  : > "$dossier/passages"
-  for passage in 1 2 3; do
-    avant="$(reponses)"
-    lancer_ab "$requetes"
-    apres="$(reponses)"
-    verifier "passage $passage : réponses 302 comptées par le serveur" "$requetes" "$((${apres% *} - ${avant% *}))" > "$dossier/sortie"
-    verifier "passage $passage : réponses autres que 302" 0 "$((${apres#* } - ${avant#* }))" > "$dossier/sortie"
-    verifier "passage $passage : échecs vus par ab" 0 "$(awk '/^Failed requests:/ { print $3 }' "$dossier/ab")" > "$dossier/sortie"
-    awk '/^Requests per second:/ { debit = $4 } $1 == "50%" { p50 = $2 } $1 == "95%" { p95 = $2 } END { print debit, p50, p95 }' "$dossier/ab" >> "$dossier/passages"
-    echo "OK : passage $passage : $requetes réponses 302 sur $requetes, $(tail -n 1 "$dossier/passages" | awk '{ print $1 " par seconde, p50 " $2 " ms, p95 " $3 " ms" }')"
-  done
+  avant="$(reponses)"
+  lancer_ab "$requetes"
+  apres="$(reponses)"
+  verifier "réponses 302 comptées par le serveur" "$requetes" "$((${apres% *} - ${avant% *}))"
+  verifier "réponses autres que 302" 0 "$((${apres#* } - ${avant#* }))"
+  verifier "échecs vus par ab" 0 "$(awk '/^Failed requests:/ { print $3 }' "$dossier/ab")"
+  awk '/^Requests per second:/ { debit = $4 } $1 == "50%" { p50 = $2 } $1 == "95%" { p95 = $2 } END { print debit, p50, p95 }' "$dossier/ab" >> "$dossier/passages-$mode-$traces"
+  echo "OK : $(tail -n 1 "$dossier/passages-$mode-$traces" | awk '{ print $1 " redirections par seconde, p50 " $2 " ms, p95 " $3 " ms" }')"
 
-  envoyees=$((1 + 1000 + 3 * requetes))
-  if [ "$2" = oui ]; then
+  envoyees=$((1 + 1000 + requetes))
+  if [ "$traces" = oui ]; then
     attendre "les traces de ces redirections dans Tempo (95 % au moins)" traces_arrivees "$envoyees"
     echo "     $vu"
-    part="$(awk -v recues="${vu%% *}" -v envoyees="$envoyees" 'BEGIN { printf "%.1f %%", recues * 100 / envoyees }')"
+    echo "${vu%% *} $envoyees" >> "$dossier/traces-$mode-$traces"
   else
     # Le temps qu'une trace mettrait à arriver dans les mesures (10 secondes au plus, mesuré).
-    sleep 15
+    sleep 12
     verifier "traces reçues par Tempo" 0 "$(($(traces_recues) - traces_avant))"
-    part="aucune"
   fi
-  # La médiane des trois passages, avec les durées de ce passage-là.
-  sort -n "$dossier/passages" | sed -n 2p | awk -v mode="$1" -v traces="$2" -v part="$part" -v tous="$(awk '{ printf "%s%.0f", (NR > 1 ? ", " : ""), $1 }' "$dossier/passages")" \
-    '{ printf "| %s | %s | **%.0f** | %s | %s ms | %s ms | %s |\n", mode, traces, $1, tous, $2, $3, part }' >> "$dossier/tableau"
+}
+
+# ligne <mode> <traces> : la ligne du tableau. La médiane des trois passages, avec les durées de ce passage-là.
+ligne() {
+  part=aucune
+  [ "$2" = non ] || part="$(awk '{ recues += $1; envoyees += $2 } END { printf "%.1f %%", recues * 100 / envoyees }' "$dossier/traces-$1-$2")"
+  tous="$(awk '{ printf "%s%.0f", (NR > 1 ? ", " : ""), $1 }' "$dossier/passages-$1-$2")"
+  sort -n "$dossier/passages-$1-$2" | sed -n 2p | awk -v mode="$1" -v traces="$2" -v part="$part" -v tous="$tous" \
+    '{ printf "| %s | %s | **%.0f** | %s | %s ms | %s ms | %s |\n", mode, traces, $1, tous, $2, $3, part }'
 }
 
 # ============================================================================================================
@@ -143,15 +149,26 @@ export IMAGE="$image" APP_PORT GRAFANA_PORT SYSLOG_PORT APP_SECRET POSTGRES_PASS
 unset PROD_DATABASE_URL SITE_URL SYMFONY_TRUSTED_PROXIES
 site="http://127.0.0.1:$APP_PORT"
 grafana="http://127.0.0.1:$GRAFANA_PORT"
-: > "$dossier/tableau"
 echo 'services: {}' > "$dossier/traces.yaml"
 demarre=oui
 
-for mode in classique worker; do
-  for traces in non oui; do
-    mesurer "$mode" "$traces"
-  done
-done
+# Quatre cas, dans un ordre différent à chaque passage. Jamais deux fois le même de suite : le site est donc recréé avant chaque mesure.
+while read -r passage mode traces; do
+  mesurer "$passage" "$mode" "$traces"
+done << 'FIN'
+1 classique non
+1 classique oui
+1 worker non
+1 worker oui
+2 classique oui
+2 classique non
+2 worker oui
+2 worker non
+3 worker oui
+3 worker non
+3 classique oui
+3 classique non
+FIN
 
 # La machine : ce qui explique les chiffres, rien qui la désigne (ni son nom, ni celui de l'utilisateur).
 processeur="$(sysctl -n machdep.cpu.brand_string 2> /dev/null || sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo 2> /dev/null | head -n 1)"
@@ -163,9 +180,12 @@ echo "### Redirections par seconde, le $(date +%Y-%m-%d)"
 echo
 echo "| Mode | Traces | Redirections/s (médiane) | Les trois passages | p50 | p95 | Traces reçues |"
 echo "|---|---|---|---|---|---|---|"
-cat "$dossier/tableau"
+ligne classique non
+ligne classique oui
+ligne worker non
+ligne worker oui
 echo
-echo "- Mesure : $requetes redirections par passage, $fils à la fois, $fils fils PHP dans les deux modes, après 1 000 redirections d'échauffement."
+echo "- Mesure : $requetes redirections par passage, $fils à la fois, $fils fils PHP dans les deux modes, après 1 000 redirections d'échauffement ; ordre des cas changé à chaque passage."
 echo "- Machine : ${processeur:-processeur inconnu}, $(uname -sm) ; Docker $(docker version --format '{{.Server.Version}}'), $(docker info --format '{{.NCPU}}') processeurs et $(docker info --format '{{.MemTotal}}' | awk '{ printf "%.1f", $1 / 1024 / 1024 / 1024 }') Gio de mémoire pour les conteneurs."
 echo "- Versions : $version_frankenphp, PHP $version_php, PostgreSQL $(sql 'SHOW server_version'), ab $(docker run --rm --label "$etiquette_run" "$image_ab" ab -V | sed -n 's/.*Version \([0-9.]*\).*/\1/p')."
 echo
