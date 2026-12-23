@@ -8,15 +8,20 @@
 # Projet Compose, ports et volumes à lui ; secrets tirés au hasard. Quatre workers, pour qu'une panne les prenne tous.
 #
 # Dans l'ordre :
-#   1. au repos : débit supérieur à 0, erreurs à 0, quatre workers, file vide ; Grafana sert bien le fichier du dépôt, chaque panneau répond ;
+#   1. au repos : débit, temps de réponse et durée par route supérieurs à 0, quatre workers ; les panneaux des pannes à 0 ; Grafana sert bien le
+#      fichier du dépôt ;
 #   2. 200 codes inconnus : des 404, et un taux d'erreur qui reste à 0 ;
 #   3. base arrêtée : taux d'erreur supérieur à 0 ; en partant de la réponse, du journal du tableau et d'un point de la courbe des durées, une
 #      trace en erreur avec son étape SQL, puis son journal par trace_id ;
 #   4. base redémarrée sous des workers connectés : 60 redirections, aucune 500, sans redémarrer le site ;
-#   5. base figée : workers tous occupés, file d'attente, erreurs visibles ; retour seul ensuite ;
+#   5. base figée plus de 30 secondes : workers tous occupés, file d'attente, erreurs, plantages de workers et requêtes lentes visibles ; retour
+#      seul ensuite ;
 #   6. Alloy arrêté, DNS muet, puis Alloy figé : 200 redirections toutes en 302, en moins d'une seconde chacune ; les traces
 #      et les journaux reviennent ;
 #   7. rien du visiteur dans Loki ni dans Tempo : des valeurs repérables, envoyées par le script à toutes les étapes, y sont cherchées.
+#
+# Chaque panneau est vu au moins une fois avec une valeur qu'une mesure inexistante ne donnerait pas : presque toutes les expressions finissent par
+# « or vector(0) », un 0 seul ne prouve donc rien.
 #
 # Une attente dure 60 secondes au plus, et dit ce qui manque. Le premier écart arrête le script (code 1).
 #
@@ -91,6 +96,24 @@ panneau_vaut() {
   awk -v valeur="$vu" -v attendue="$3" 'BEGIN { exit !(valeur + 0 == attendue + 0) }'
 }
 
+# route_mesuree <route> <depuis> : la courbe de cette route existe et dépasse 0. Sans trace, le panneau dessine « aucune trace » à 0.
+route_mesuree() {
+  requete="$(expression 'Durée par route (p95)' A)" || exit 1
+  grafana prometheus api/v1/query_range "query=$requete" "start=$2" "end=$(date +%s)" step=5 > "$dossier/routes.json" || return 1
+  vu="$(jq -r '[.data.result[].metric.span_name] | unique | join(", ")' "$dossier/routes.json")"
+  jq -e --arg route "$1" 'any(.data.result[]; .metric.span_name == $route and any(.values[]; (.[1] | tonumber) > 0))' "$dossier/routes.json" > /dev/null
+}
+
+# Le panneau « Requêtes lentes (traces) » montre-t-il l'une de ces traces, avec la durée annoncée ? requete_lente_visible <fichier d'identifiants> <ms>
+requete_lente_visible() {
+  requete="$(expression 'Requêtes lentes (traces)' A)" || exit 1
+  grafana tempo api/search "q=$requete" limit=20 "start=$debut_etape" "end=$(($(date +%s) + 5))" > "$dossier/lentes.json" || return 1
+  vu="$(jq -r '.traces // [] | length' "$dossier/lentes.json") trace(s) dans le panneau, aucune de ces requêtes"
+  duree="$(sed 's/^0*//' "$1" | jq -R . | jq -s -r --slurpfile panneau "$dossier/lentes.json" \
+    '. as $attendues | [$panneau[0].traces // [] | .[] | select(.traceID as $trace | $attendues | any(. == ($trace | ltrimstr("0") ))) | .durationMs] | max // empty')"
+  [ -n "$duree" ] && [ "$duree" -ge "$2" ]
+}
+
 # Les réponses d'un code HTTP déjà comptées par Prometheus : dit que les mesures d'un envoi sont arrivées. Ce n'est pas un panneau.
 reponses_mesurees() {
   vu="$(grafana prometheus api/v1/query "query=sum(caddy_http_request_duration_seconds_count{handler=\"php\", code=\"$1\"}) or vector(0)" | jq -r '.data.result[0].value[1]')"
@@ -107,8 +130,7 @@ journal() {
 # visite <chemin> : une requête d'un visiteur reconnaissable. Pose $statut et $identifiant, l'en-tête X-Trace-Id que le visiteur reçoit.
 visite() {
   statut="$(curl --silent --max-time 15 "${curl_options[@]}" "${visiteur[@]}" --dump-header "$dossier/entetes" --output /dev/null --write-out '%{http_code}' "$site$1")"
-  identifiant="$(entete X-Trace-Id)"
-  [ -z "$identifiant" ] || echo "$identifiant" >> "$dossier/identifiants"
+  noter_trace
 }
 
 # redirections <nombre> <fichier> : des visites du lien, à huit de front ; une ligne « code durée » par réponse.
@@ -163,7 +185,7 @@ journal_revenu() {
 
 # La trace est-elle dans Tempo, en erreur, avec une étape SQL en erreur ? trace_en_erreur <identifiant>
 trace_en_erreur() {
-  grafana tempo "api/traces/$1" > "$dossier/trace.json" 2> /dev/null || { vu="aucune trace"; return 1; }
+  grafana tempo "api/traces/$1" > "$dossier/trace.json" 2> /dev/null || { vu="trace $1 absente de Tempo"; return 1; }
   vu="$(jq -r '[.batches[].scopeSpans[].spans[] | "\(.name) (\(.status.code // "sans erreur"))"] | join(", ")' "$dossier/trace.json")"
   jq -e '[.batches[].scopeSpans[].spans[] | select(.status.code == "STATUS_CODE_ERROR")]
     | any(.kind == "SPAN_KIND_SERVER") and any(.name | startswith("PDO"))' "$dossier/trace.json" > /dev/null
@@ -177,35 +199,66 @@ journal_de_la_trace() {
     *) echec "le lien de la trace vers les journaux a changé dans observabilite/grafana/sources.yaml." ;;
   esac
   lignes="$(journal "$requete" "$debut_etape")"
-  vu="$(printf '%s' "$lignes" | grep -c .) ligne(s), sans l'erreur de Symfony"
+  vu="$(printf '%s' "$lignes" | grep -c .) ligne(s) de journal pour la trace $1, sans l'erreur de Symfony"
   printf '%s\n' "$lignes" | grep -E '"level_name":"(ERROR|CRITICAL)"' | grep -q 'SQLSTATE'
 }
 
-# D'un identifiant vu quelque part à la cause de la panne. remonter <d'où vient l'identifiant> <identifiant>
-remonter() {
-  [ -n "$2" ] || echec "$1 : aucun identifiant de trace."
-  attendre "$1 : la trace en erreur, avec son étape SQL en erreur" trace_en_erreur "$2"
-  echo "     $vu"
-  attendre "$1 : le journal de l'erreur, trouvé dans Loki par trace_id" journal_de_la_trace "$2"
+# Une trace ou une ligne de journal peut se perdre en route (envoi abandonné à 0,2 seconde, UDP) : chaque départ donne donc plusieurs identifiants
+# possibles dans $candidats, relus à chaque essai, et il suffit que l'un d'eux mène jusqu'à la cause.
+
+# La réponse que reçoit un visiteur : une nouvelle visite à chaque essai.
+candidats=""
+candidats_de_la_reponse() {
+  visite "/$code_lien"
+  [ "$statut" = 500 ] || { vu="une réponse $statut au lieu de 500"; return 1; }
+  [ -n "$identifiant" ] || { vu="une réponse sans X-Trace-Id"; return 1; }
+  candidats="$identifiant $candidats"
+  # Le temps que le journal arrive (2 à 3 secondes, mesuré).
+  sleep 3
 }
 
-# Ce qu'on lit dans le panneau « Dernières erreurs » : la première erreur de Symfony, et l'identifiant de sa ligne, celui sur lequel on clique.
-identifiant_du_journal() {
+# Ce qu'on lit dans le panneau « Dernières erreurs » : les erreurs de Symfony, et l'identifiant de leur ligne, celui sur lequel on clique.
+candidats_du_journal() {
   requete="$(expression 'Dernières erreurs (journaux)' A)" || exit 1
   grafana loki loki/api/v1/query_range "query=$requete" "start=${debut_etape}000000000" limit=100 > "$dossier/erreurs.json" || return 1
-  vu="$(jq -r '[.data.result[].values[]] | length' "$dossier/erreurs.json") lignes, aucune erreur de Symfony avec son trace_id"
-  identifiant_vu="$(jq -r '[.data.result[] | select(any(.values[]; .[1] | contains("\"level_name\""))) | .stream.trace_id // empty][0] // empty' "$dossier/erreurs.json")"
-  [ -n "$identifiant_vu" ]
+  vu="$(jq -r '[.data.result[].values[]] | length' "$dossier/erreurs.json") ligne(s) dans le panneau, aucune erreur de Symfony avec son trace_id"
+  candidats="$(jq -r '[.data.result[] | select(any(.values[]; .[1] | contains("\"level_name\""))) | .stream.trace_id // empty] | unique | .[:5] | join(" ")' "$dossier/erreurs.json")"
 }
 
-# Un losange de la courbe « Durée par route » : l'identifiant d'une trace en erreur. Tempo en retire les zéros du début.
-identifiant_de_la_courbe() {
+# Les losanges de la courbe « Durée par route » : les traces en erreur. Tempo en retire les zéros du début.
+candidats_de_la_courbe() {
   requete="$(expression 'Durée par route (p95)' A)" || exit 1
   grafana prometheus api/v1/query_exemplars "query=$requete" "start=$debut_etape" "end=$(($(date +%s) + 5))" > "$dossier/points.json" || return 1
-  vu="$(jq -r '[.data[].exemplars[]] | length' "$dossier/points.json") points, aucun pour une redirection en erreur"
-  identifiant_vu="$(jq -r '[.data[] | select(.seriesLabels.span_name == "GET app_redirect" and .seriesLabels.status_code == "STATUS_CODE_ERROR") | .exemplars[].labels.traceID][0] // empty' "$dossier/points.json")"
-  [ -n "$identifiant_vu" ] || return 1
-  identifiant_vu="$(printf '%32s' "$identifiant_vu" | tr ' ' 0)"
+  vu="$(jq -r '[.data[].exemplars[]] | length' "$dossier/points.json") point(s) sur la courbe, aucun pour une redirection en erreur"
+  candidats=""
+  for point in $(jq -r '[.data[] | select(.seriesLabels.span_name == "GET app_redirect" and .seriesLabels.status_code == "STATUS_CODE_ERROR") | .exemplars[].labels.traceID] | unique | .[:5] | .[]' "$dossier/points.json"); do
+    candidats="$candidats $(printf '%32s' "$point" | tr ' ' 0)"
+  done
+}
+
+# Le panneau « Dernières erreurs » affiche-t-il une ligne avec ce texte ? erreur_affichee <texte>
+erreur_affichee() {
+  requete="$(expression 'Dernières erreurs (journaux)' A)" || exit 1
+  lignes="$(journal "$requete" "$debut_etape")"
+  vu="$(printf '%s' "$lignes" | grep -c .) ligne(s) dans le panneau, aucune avec « $1 »"
+  printf '%s\n' "$lignes" | grep -q -F "$1"
+}
+
+piste_complete() {
+  "$1" || return 1
+  for candidat in $candidats; do
+    trace_en_erreur "$candidat" || continue
+    etapes_de_la_trace="$vu"
+    journal_de_la_trace "$candidat" && return 0
+  done
+  return 1
+}
+
+# De ce qu'une personne a sous les yeux à la cause de la panne. remonter <point de départ> <fonction qui pose $candidats>
+remonter() {
+  candidats=""
+  attendre "$1 : la trace en erreur, son étape SQL en erreur, puis le journal de l'erreur dans Loki par trace_id" piste_complete "$2"
+  echo "     $etapes_de_la_trace"
 }
 
 demarrage_du_site() {
@@ -270,7 +323,8 @@ email="$marque_email@example.com"
 curl_options=(--user-agent "$marque_navigateur" --referer "https://$marque_referer.example/" --header "X-Forwarded-For: $ip_visiteur")
 # Sans compte, le visiteur a son propre cookie (avec une session, curl gère les siens).
 visiteur=(--cookie "marque=$marque_cookie")
-: > "$dossier/identifiants"
+fichier_traces="$dossier/identifiants"
+: > "$fichier_traces"
 
 demarre=oui
 borne 300 dc up -d --wait > "$dossier/up" 2>&1 || { code_borne=$?; tail -n 20 "$dossier/up" >&2; apres_borne "$code_borne" "docker compose up" 300; echec "docker compose up a échoué (code $code_borne)."; }
@@ -301,20 +355,16 @@ if etape_jouee 1; then
   jq -c "$resume" "$tableau" > "$dossier/depot"
   cmp -s "$dossier/depot" "$dossier/servi" || echec "les panneaux servis par Grafana ne sont pas ceux de $tableau." "$(diff "$dossier/depot" "$dossier/servi" | cut -c1-600)"
   echo "OK : les $(jq '.panels | length' "$tableau") panneaux servis par Grafana sont ceux du dépôt"
-  attendre "le débit au repos supérieur à 0" panneau_depasse 'Requêtes/s' A "$debut_essai" 0
-  attendre "le total de $workers workers" panneau_vaut 'Workers occupés / total' B "$workers"
+  attendre "« Requêtes/s » supérieur à 0" panneau_depasse 'Requêtes/s' A "$debut_essai" 0
+  attendre "« Temps de réponse p50, p95 » : p50 supérieur à 0" panneau_depasse 'Temps de réponse p50, p95' A "$debut_essai" 0
+  attendre "« Temps de réponse p50, p95 » : p95 supérieur à 0" panneau_depasse 'Temps de réponse p50, p95' B "$debut_essai" 0
+  attendre "« Durée par route (p95) » supérieure à 0 pour le contrôle de santé" route_mesuree 'GET app_health_alive' "$debut_essai"
+  attendre "« Workers occupés / total » : un total de $workers" panneau_vaut 'Workers occupés / total' B "$workers"
+  # Un 0 ne prouve pas ces trois panneaux, seulement qu'ils sont calmes : les étapes 3 et 5 les font monter.
   for panneau in "% d'erreurs 5xx" "File d'attente" 'Plantages de workers'; do
     valeur_max="$(maximum "$panneau" A "$debut_essai")" || exit 1
-    verifier "au repos, « $panneau » : la plus haute valeur" 0 "$valeur_max"
+    verifier "« $panneau » : rien au repos (le panneau est prouvé par une panne, étape 3 ou 5)" 0 "$valeur_max"
   done
-  # Les panneaux que les pannes n'utilisent pas répondent aussi.
-  for lettre in A B; do
-    valeur_max="$(maximum 'Temps de réponse p50, p95' "$lettre" "$debut_essai")" || exit 1
-  done
-  echo "OK : « Temps de réponse p50, p95 » répond (p95 au plus haut : $valeur_max s)"
-  requete="$(expression 'Requêtes lentes (traces)' A)" || exit 1
-  grafana tempo api/search "q=$requete" limit=20 | jq -e 'has("traces")' > /dev/null || echec "le panneau « Requêtes lentes (traces) » ne répond pas."
-  echo "OK : « Requêtes lentes (traces) » répond"
   fin_phase "1 au repos" "$debut"
 fi
 
@@ -344,15 +394,12 @@ if etape_jouee 3; then
   dc stop database > /dev/null 2>&1 || echec "docker compose stop database a échoué."
   redirections 40 arretee
   verifier "base arrêtée : redirections en 500 sur 40" 40 "$(grep -c '^500 ' "$dossier/arretee")"
-  attendre "le taux d'erreur supérieur à 0" panneau_depasse "% d'erreurs 5xx" A "$debut_etape" 0
+  attendre "« % d'erreurs 5xx » supérieur à 0" panneau_depasse "% d'erreurs 5xx" A "$debut_etape" 0
   echo "     au plus haut : $(awk -v v="$vu" 'BEGIN { printf "%d", v * 100 }') %"
-  visite "/$code_lien"
-  verifier "un visiteur reçoit une erreur" 500 "$statut"
-  remonter "depuis l'en-tête X-Trace-Id de sa réponse" "$identifiant"
-  attendre "une erreur de Symfony dans « Dernières erreurs », avec son trace_id" identifiant_du_journal
-  remonter "depuis le panneau « Dernières erreurs »" "$identifiant_vu"
-  attendre "un point de « Durée par route » pour une redirection en erreur" identifiant_de_la_courbe
-  remonter "depuis un point de « Durée par route »" "$identifiant_vu"
+  remonter "depuis l'en-tête X-Trace-Id d'une réponse 500" candidats_de_la_reponse
+  remonter "depuis le panneau « Dernières erreurs (journaux) »" candidats_du_journal
+  remonter "depuis un point de « Durée par route (p95) »" candidats_de_la_courbe
+  attendre "« Dernières erreurs (journaux) » : l'erreur vue par Caddy" erreur_affichee '"logger":"http.log.access"'
   dc start database > /dev/null 2>&1 || echec "docker compose start database a échoué."
   attendre_base 60
   fin_phase "3 base arrêtée" "$debut"
@@ -380,7 +427,11 @@ fi
 if etape_jouee 5; then
   echo "== 5. Base figée =="
   debut=$SECONDS
-  redirections 80 chauffe
+  # La base est redémarrée juste avant : les workers doivent ouvrir une connexion, et PHP abandonne une ouverture au bout de 30 secondes, base
+  # toujours figée. Le worker est alors arrêté par PHP, puis relancé : un plantage à coup sûr. Une connexion déjà ouverte attendrait la base.
+  dc restart database > "$dossier/restart" 2>&1 || { cat "$dossier/restart" >&2; echec "docker compose restart database a échoué."; }
+  attendre_base 60
+  verifier "connexions des workers ouvertes avant le gel" 0 "$(connexions_du_site)"
   debut_etape="$(date +%s)"
   dc pause database > /dev/null 2>&1 || echec "docker compose pause database a échoué."
   # Douze visiteurs à la fois, trois vagues : quatre tiennent les workers, les autres attendent cinq secondes puis reçoivent une 503.
@@ -391,11 +442,23 @@ if etape_jouee 5; then
   verifier "base figée : redirections réussies sur 36" 0 "$(grep -c '^302$' "$dossier/figee")"
   [ "$(grep -c '^503$' "$dossier/figee")" -ge 8 ] || echec "base figée : la file d'attente n'a pas répondu 503" "$(sort "$dossier/figee" | uniq -c)"
   echo "OK : base figée : $(grep -c '^503$' "$dossier/figee") réponses 503 (file d'attente), $(grep -c '^000$' "$dossier/figee") visiteurs sans réponse au bout de 6 secondes"
-  attendre "tous les workers occupés ($workers sur $workers)" panneau_vaut 'Workers occupés / total' A "$workers"
-  attendre "la file d'attente supérieure à 0" panneau_depasse "File d'attente" A "$debut_etape" 0
+  attendre "« Workers occupés / total » : $workers occupés sur $workers" panneau_vaut 'Workers occupés / total' A "$workers"
+  attendre "« File d'attente » supérieure à 0" panneau_depasse "File d'attente" A "$debut_etape" 0
   echo "     au plus haut : $vu"
-  attendre "le taux d'erreur supérieur à 0" panneau_depasse "% d'erreurs 5xx" A "$debut_etape" 0
+  attendre "« % d'erreurs 5xx » supérieur à 0" panneau_depasse "% d'erreurs 5xx" A "$debut_etape" 0
+  attendre "« Plantages de workers » supérieur à 0, base encore figée" panneau_depasse 'Plantages de workers' A "$debut_etape" 0
+  # Quatre visiteurs sur les workers relancés : la base est rendue deux secondes plus tard, ils ont leur redirection, lente.
+  seq 1 "$workers" | xargs -P "$workers" -I{} curl --silent --max-time 15 "${curl_options[@]}" "${visiteur[@]}" --output /dev/null \
+    --dump-header "$dossier/lente-{}" --write-out '%{http_code}\n' "$site/$code_lien?q=$marque_requete" > "$dossier/lentes" &
+  lentes=$!
+  sleep 2
   dc unpause database > /dev/null 2>&1 || echec "docker compose unpause database a échoué."
+  wait "$lentes"
+  verifier "base rendue : redirections lentes en 302 sur $workers" "$workers" "$(grep -c '^302$' "$dossier/lentes")"
+  cat "$dossier"/lente-* | tr -d '\r' | awk 'tolower($1) == "x-trace-id:" { print $2 }' > "$dossier/traces-lentes"
+  cat "$dossier/traces-lentes" >> "$fichier_traces"
+  attendre "« Requêtes lentes (traces) » : l'une de ces redirections, avec plus d'une seconde" requete_lente_visible "$dossier/traces-lentes" 1000
+  echo "     durée affichée : $duree ms"
   attendre "les workers libérés" panneau_vaut 'Workers occupés / total' A 0
   attendre "la file d'attente vide" panneau_vaut "File d'attente" A 0
   redirections 20 retour
@@ -409,6 +472,7 @@ fi
 if etape_jouee 6; then
   echo "== 6. Collecte des traces en panne =="
   debut=$SECONDS
+  debut_etape="$(date +%s)"
   attendre "les traces dans Tempo avant la panne" traces_revenues
   dc stop alloy > /dev/null 2>&1 || echec "docker compose stop alloy a échoué."
   redirections_rapides "Alloy arrêté" dc logs --no-color --no-log-prefix app
@@ -431,11 +495,6 @@ if etape_jouee 6; then
   dc start alloy > /dev/null 2>&1 || echec "docker compose start alloy a échoué."
   # Chaque worker attend 30 secondes avant de renvoyer ses traces. Il faut l'attendre : pendant cette pause, Alloy figé ne coûterait rien.
   attendre "les traces revenues après l'arrêt d'Alloy" traces_revenues
-  dc pause alloy > /dev/null 2>&1 || echec "docker compose pause alloy a échoué."
-  redirections_rapides "Alloy figé" dc logs --no-color --no-log-prefix app
-  dc unpause alloy > /dev/null 2>&1 || echec "docker compose unpause alloy a échoué."
-  attendre "les traces revenues après le gel d'Alloy" traces_revenues
-  meme_site
   # Les journaux aussi. Docker les envoie en UDP depuis un même port, sans pause (le contrôle de santé suffit). Docker Desktop garde parfois
   # pour ce port une route qui ne mène plus à Alloy, apprise pendant l'arrêt : les journaux ne reviennent alors qu'en recréant le site.
   # Ce défaut n'est admis que là, et le remède est vérifié. « docker compose logs » n'est pas touché.
@@ -455,6 +514,15 @@ if etape_jouee 6; then
     sleep 1
   done
   echo "OK : les journaux arrivent de nouveau dans Loki"
+  dc pause alloy > /dev/null 2>&1 || echec "docker compose pause alloy a échoué."
+  redirections_rapides "Alloy figé" dc logs --no-color --no-log-prefix app
+  dc unpause alloy > /dev/null 2>&1 || echec "docker compose unpause alloy a échoué."
+  attendre "les traces revenues après le gel d'Alloy" traces_revenues
+  meme_site
+  attendre "les journaux revenus dans Loki après le gel d'Alloy" journal_revenu
+  # La troisième sorte d'erreurs du panneau, avec celles de Symfony (étape 3) et de Caddy : les envois abandonnés au début du gel. Leurs lignes ont
+  # attendu Alloy dans la mémoire du noyau.
+  attendre "« Dernières erreurs (journaux) » : un envoi de traces impossible" erreur_affichee "$envoi_impossible"
   fin_phase "6 collecte en panne" "$debut"
 fi
 
@@ -462,24 +530,47 @@ fi
 if etape_jouee 7; then
   echo "== 7. Rien du visiteur dans Loki ni dans Tempo =="
   debut=$SECONDS
-  # Le parcours complet, avec les données repérables : la préparation a déjà fait la connexion, la création et une redirection.
-  for chemin in "/$code_lien?q=$marque_requete" "/adresse/inconnue?q=$marque_requete"; do
-    visite "$chemin"
-  done
-  verifier "une adresse inconnue" 404 "$statut"
-  connecter "$dossier/refusee" "$email" mauvais-mot-de-passe
-  entete X-Trace-Id >> "$dossier/identifiants"
-  verifier_contient "une connexion refusée, avec le même email" "Identifiants invalides" "$(cat "$dossier/corps")"
-  for chemin in /liens "/liens/$code_lien/statistiques" "/liens?page=99"; do
-    get "$dossier/session" "$chemin"
-    entete X-Trace-Id >> "$dossier/identifiants"
-  done
+  # Le parcours complet d'un visiteur et d'un membre, avec toutes les données repérables. Le témoin est dans les mêmes visites qu'elles : une valeur
+  # écrite dans l'adresse demandée, que le journal et la trace gardent. Il est cherché comme les autres.
+  parcours() {
+    visite "/$code_lien?q=$marque_requete"
+    visite "/$marque_temoin?q=$marque_requete"
+    [ "$statut" = 404 ] || echec "le témoin : une adresse inconnue" "attendu : 404" "reçu    : $statut"
+    # Une connexion refusée avec le même email : le mauvais mot de passe, ou la limite de cinq essais si le parcours est refait.
+    connecter "$dossier/refusee" "$email" mauvais-mot-de-passe
+    grep -q -e 'Identifiants invalides' -e 'Trop de tentatives' "$dossier/corps" || echec "la connexion avec un mauvais mot de passe n'a pas été refusée."
+    get "$dossier/session" /liens
+    post "$dossier/session" /liens "link[target]=$cible" "link[_token]=$(champ 'link[_token]')"
+    verifier "le membre crée un lien" 302 "$statut"
+    get "$dossier/session" "/liens/$code_lien/statistiques"
+    get "$dossier/session" "/liens?page=99"
+  }
+
+  # Un parcours dont CHAQUE réponse a sa trace dans Tempo et ses lignes dans Loki : ce qui suit examine donc bien les visites qui portent les
+  # données. Une trace ou une ligne peut se perdre en route ; dans ce cas, un nouveau parcours est fait.
+  parcours_recu() {
+    tous="$fichier_traces"
+    fichier_traces="$dossier/parcours"
+    : > "$fichier_traces"
+    parcours
+    fichier_traces="$tous"
+    cat "$dossier/parcours" >> "$tous"
+    reponses="$(wc -l < "$dossier/parcours" | tr -d ' ')"
+    [ "$reponses" -ge 9 ] || { vu="$reponses réponses avec X-Trace-Id, 9 attendues"; return 1; }
+    motif="$(tr '\n' '|' < "$dossier/parcours" | sed 's/|$//')"
+    for _ in 1 2 3 4; do
+      sleep 2
+      dans_tempo="$(traces_presentes "$dossier/parcours")"
+      dans_loki="$(grafana loki loki/api/v1/query "query=count(sum by (trace_id) (count_over_time({service_name=\"raccourcisseur\"} | trace_id=~\"$motif\" [5m])))" | jq -r '.data.result[0].value[1] // 0')"
+      vu="$dans_tempo traces dans Tempo et $dans_loki dans Loki, pour $reponses réponses"
+      [ "$dans_tempo" != "$reponses" ] || [ "$dans_loki" != "$reponses" ] || return 0
+    done
+    return 1
+  }
+  attendre "un parcours complet retrouvé, réponse par réponse, dans Tempo et dans Loki" parcours_recu
+  echo "     $vu"
   cookie_session="$(awk '$6 == "PHPSESSID" { print $7 }' "$dossier/session")"
   [ -n "$cookie_session" ] || echec "le cookie de session du membre est introuvable."
-  # Le témoin : une valeur écrite dans l'adresse demandée, que le journal et la trace gardent. Il est cherché comme les autres.
-  visite "/$marque_temoin"
-  verifier "le témoin : une adresse inconnue" 404 "$statut"
-  trace_temoin="$identifiant"
 
   # chercher_loki <texte> : le nombre de lignes de journal qui le contiennent, majuscules ou non, depuis le début de l'essai.
   chercher_loki() {
@@ -493,13 +584,13 @@ if etape_jouee 7; then
   }
   attendre "le témoin trouvé dans Loki" temoin_dans_loki
 
-  # Toutes les traces de l'essai, entières : celles que Tempo connaît, et celles que le visiteur a reçues.
-  temoin_dans_tempo() {
-    grafana tempo api/search 'q={}' limit=5000 "start=$debut_essai" "end=$(($(date +%s) + 5))" | jq -r '.traces[].traceID' > "$dossier/toutes" || return 1
-    vu="$(wc -l < "$dossier/toutes" | tr -d ' ') traces, sans celle du témoin"
-    grep -q "$(printf '%s' "$trace_temoin" | sed 's/^0*//')" "$dossier/toutes"
+  # Toutes les traces de l'essai, entières : celles que Tempo connaît, et celles que le visiteur a reçues (dont le dernier parcours, complet).
+  traces_connues() {
+    grafana tempo api/search 'q={}' limit=5000 "start=$debut_essai" "end=$(($(date +%s) + 5))" | jq -r '.traces // [] | .[].traceID' > "$dossier/toutes" || return 1
+    vu="$(wc -l < "$dossier/toutes" | tr -d ' ') trace(s)"
+    [ "${vu%% *}" -ge "$reponses" ]
   }
-  attendre "la trace du témoin dans la recherche de Tempo" temoin_dans_tempo
+  attendre "la liste des traces de Tempo" traces_connues
   connues="$(wc -l < "$dossier/toutes" | tr -d ' ')"
   [ "$connues" -lt 5000 ] || echec "la recherche de Tempo est pleine (5000 traces) : des traces ne seraient pas lues."
   grep . "$dossier/identifiants" >> "$dossier/toutes"

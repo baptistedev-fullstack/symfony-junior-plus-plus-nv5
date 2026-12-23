@@ -138,9 +138,12 @@ nettoyer() {
     fi
     if [ "${VERIF_GARDER:-}" = 1 ]; then
       echo "VERIF_GARDER=1 : tout est gardé. Pour tout supprimer :" >&2
-      echo "  docker ps -aq --filter label=$etiquette_run | xargs docker rm -f" >&2
+      # À copier telles quelles : Compose exige les deux secrets même pour supprimer, mais n'en fait rien.
+      echo "  cd '$PWD' && export APP_SECRET=x POSTGRES_PASSWORD=x" >&2
+      gardes="$(docker ps -aq --filter "label=$etiquette_run" | tr '\n' ' ')"
+      [ -z "$gardes" ] || echo "  docker rm -f $gardes" >&2
       for p in $projets; do
-        echo "  docker compose -p $p ${fichiers_compose[*]} down -v --remove-orphans" >&2
+        echo "  docker compose -p $p ${fichiers_compose[*]} unpause ; docker compose -p $p ${fichiers_compose[*]} down -v --remove-orphans" >&2
       done
     else
       supprimer_projets \
@@ -270,11 +273,19 @@ connexions_du_site() {
 
 # -- HTTP : curl avec un fichier de cookies par session. $statut, et les fichiers « entetes » et « corps » du dossier de travail.
 # Un script peut ajouter des options à chaque appel dans le tableau « curl_options ».
+# S'il pose « fichier_traces », l'identifiant de trace de chaque réponse y est ajouté.
 curl_options=()
+fichier_traces=""
+noter_trace() {
+  identifiant="$(entete X-Trace-Id)"
+  [ -z "$fichier_traces" ] || [ -z "$identifiant" ] || echo "$identifiant" >> "$fichier_traces"
+}
+
 get() {
   jar="$1"
   statut="$(curl --silent --show-error --max-time 15 ${curl_options[@]+"${curl_options[@]}"} --cookie "$jar" --cookie-jar "$jar" --dump-header "$dossier/entetes" \
     --output "$dossier/corps" --write-out '%{http_code}' "$site$2")" || echec "GET $2 : curl a échoué (code $?)."
+  noter_trace
 }
 
 post() {
@@ -288,6 +299,7 @@ post() {
   statut="$(curl --silent --show-error --max-time 15 ${curl_options[@]+"${curl_options[@]}"} --cookie "$jar" --cookie-jar "$jar" --header "Origin: $site" \
     --dump-header "$dossier/entetes" --output "$dossier/corps" --write-out '%{http_code}' "${arguments[@]}" "$site$chemin")" \
     || echec "POST $chemin : curl a échoué (code $?)."
+  noter_trace
 }
 
 # La valeur d'un champ caché de la dernière page lue.
