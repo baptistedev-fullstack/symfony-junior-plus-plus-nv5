@@ -106,10 +106,18 @@ services:
     # grafana/grafana:13.4.1
     image: grafana/grafana@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
     environment:
-      # Sans compte : acceptable parce que le port n'est ouvert que sur 127.0.0.1. Le rôle Editor donne la page Explore, où s'ouvrent les
-      # traces et les journaux. Aucun compte admin n'est créé, et les deux façons de se connecter sont coupées.
+      # Un en-tête Host autre que 127.0.0.1 ne reçoit aucune donnée. Sans ce contrôle, une page web pourrait faire pointer son propre nom de
+      # domaine vers 127.0.0.1 (rebinding DNS), puis lire les journaux et les traces. http://localhost renvoie donc vers 127.0.0.1.
+      GF_SERVER_DOMAIN: 127.0.0.1
+      GF_SERVER_ENFORCE_DOMAIN: "true"
+      GF_SERVER_ROOT_URL: "http://127.0.0.1:${GRAFANA_PORT:-3000}/"
+      # Sans compte : acceptable parce que le port n'est ouvert que sur 127.0.0.1. Le visiteur lit et ne change rien (Viewer) ;
+      # VIEWERS_CAN_EDIT lui ouvre la page Explore, où s'affichent les traces et les journaux. Grafana dit ce réglage déprécié et conseille le
+      # rôle Editor, qui peut créer et modifier des tableaux, et que Grafana déprécie aussi pour un visiteur sans compte. Aucun compte admin
+      # n'est créé, et les deux façons de se connecter sont coupées.
       GF_AUTH_ANONYMOUS_ENABLED: "true"
-      GF_AUTH_ANONYMOUS_ORG_ROLE: Editor
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_VIEWERS_CAN_EDIT: "true"
       GF_AUTH_DISABLE_LOGIN_FORM: "true"
       GF_AUTH_BASIC_ENABLED: "false"
       GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
@@ -126,6 +134,8 @@ services:
       GF_PLUGINS_PREINSTALL_DISABLED: "true"
       GF_PLUGINS_PLUGIN_ADMIN_ENABLED: "false"
       GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED: "true"
+      # Les mesures de Grafana lui-même (/metrics) : personne ne les lit.
+      GF_METRICS_ENABLED: "false"
       GF_LOG_LEVEL: warn
     ports:
       - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"

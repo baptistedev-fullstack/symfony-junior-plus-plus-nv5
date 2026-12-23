@@ -119,6 +119,30 @@ class ObservabilityConfigTest extends TestCase
         ], $app['logging']['options']);
     }
 
+    /**
+     * Grafana est sans compte. Sans ce contrôle, une page web pourrait faire pointer son propre nom de domaine vers 127.0.0.1 (rebinding DNS)
+     * et lire les journaux et les traces depuis le navigateur.
+     */
+    public function testGrafanaOnlyAnswersToItsPublishedAddress(): void
+    {
+        $grafana = $this->services('compose.observabilite.yaml')['grafana']['environment'];
+
+        $this->assertSame('127.0.0.1', $grafana['GF_SERVER_DOMAIN'] ?? null);
+        $this->assertSame('true', $grafana['GF_SERVER_ENFORCE_DOMAIN'] ?? null);
+        $this->assertSame('http://127.0.0.1:${GRAFANA_PORT:-3000}/', $grafana['GF_SERVER_ROOT_URL'] ?? null);
+    }
+
+    public function testTheAnonymousVisitorOfGrafanaReadsAndChangesNothing(): void
+    {
+        $grafana = $this->services('compose.observabilite.yaml')['grafana']['environment'];
+
+        $this->assertSame('Viewer', $grafana['GF_AUTH_ANONYMOUS_ORG_ROLE']);
+        $this->assertSame('true', $grafana['GF_USERS_VIEWERS_CAN_EDIT'] ?? null, 'Sans lui, Viewer ne peut pas ouvrir Explore.');
+        $this->assertSame('false', $grafana['GF_AUTH_BASIC_ENABLED']);
+        $this->assertSame('true', $grafana['GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION']);
+        $this->assertSame('false', $grafana['GF_METRICS_ENABLED'] ?? null, 'Les mesures de Grafana lui-même ne servent pas.');
+    }
+
     public function testTheToolsRunWithoutPrivilege(): void
     {
         foreach (self::TOOLS as $name) {
