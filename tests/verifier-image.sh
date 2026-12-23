@@ -892,8 +892,8 @@ if etape_jouee 11; then
       --cookie MARQUE-COOKIE=1 --dump-header "$dossier/entetes" --output /dev/null "$site$chemin?q=MARQUE-REQUETE" || echec "GET $chemin : curl a échoué."
     verifier "$chemin : pas d'en-tête X-Trace-Id, les traces sont coupées par défaut" "" "$(entete X-Trace-Id)"
   done
-  # Le même Referer dans un POST sans Origin : Caddy ne le laisse passer que pour les deux adresses dont le formulaire en a besoin, à la lettre près.
-  for chemin in /adresse/envoi-inconnu /CONNEXION //connexion /connexion/; do
+  # Le même Referer dans un POST sans Origin : Caddy ne le laisse passer que pour les adresses des formulaires qui en ont besoin, à la lettre près.
+  for chemin in /adresse/envoi-inconnu /CONNEXION //connexion /connexion/ /liens/; do
     curl --silent --max-time 15 --path-as-is --referer https://marque-referer.example/ --data x=1 --output /dev/null "$site$chemin" || echec "POST $chemin : curl a échoué."
   done
   for referer in "$site/connexion" https://marque-referer.example/; do
@@ -907,8 +907,19 @@ if etape_jouee 11; then
       verifier_contient "connexion sans Origin, Referer d'un autre site : le jeton est refusé" "Jeton CSRF invalide" "$(cat "$dossier/corps")"
     fi
   done
+  # La création d'un lien, dans les mêmes conditions, par le membre connecté. L'étape 9 a épuisé ses vingt créations : les compteurs repartent de zéro.
+  sql "DELETE FROM cache_items" > /dev/null
+  get "$dossier/jar11" /liens
+  jeton="$(champ 'link[_token]')"
+  creer_sans_origin() {
+    curl --silent --max-time 15 --cookie "$dossier/jar11" --referer "$1" --output /dev/null --write-out '%{http_code}' \
+      --data-urlencode "link[target]=https://example.org/$2" --data-urlencode "link[_token]=$jeton" "$site/liens"
+  }
+  verifier "création sans Origin, Referer d'un autre site : refusée" 422 "$(creer_sans_origin https://marque-referer.example/ referer-etranger)"
+  verifier "création sans Origin, Referer du site : acceptée" 302 "$(creer_sans_origin "$site/liens?page=2" referer-du-site)"
+  verifier "liens créés par ces deux envois" 1 "$(sql "SELECT count(*) FROM link WHERE target LIKE 'https://example.org/referer-%'")"
   journaux="$(dc logs --no-color --no-log-prefix app 2>&1)"
-  verifier "les quatre POST sans Origin sont au journal de Symfony" 4 "$(printf '%s\n' "$journaux" | grep '"channel":"request"' | grep -c '\\"POST http')"
+  verifier "les cinq POST sans Origin vers une adresse inconnue sont au journal de Symfony" 5 "$(printf '%s\n' "$journaux" | grep '"channel":"request"' | grep -c '\\"POST http')"
   verifier "lignes du journal qui ne sont pas du JSON" 0 "$(printf '%s\n' "$journaux" | grep -cv '^{.*}$')"
   # Les contrôles : les deux requêtes sont bien au journal, sans quoi l'absence des marques ne prouverait rien.
   verifier "le journal d'accès garde l'adresse demandée, sans ce qui suit « ? »" 1 "$(printf '%s\n' "$journaux" | grep '"logger":"http.log.access"' | grep -c "\"uri\":\"/$code_lien\"")"
