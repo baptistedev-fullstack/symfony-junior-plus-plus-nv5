@@ -37,86 +37,25 @@
 # Chaque contrôle est affiché. Le premier écart arrête le script (code 1) avec la valeur attendue et la valeur reçue. À la fin, même après
 # un échec ou Ctrl+C, il supprime ses conteneurs, ses volumes et ses réseaux, puis vérifie qu'il n'en reste rien.
 #
-# Variables : VERIF_PROJET (junior-plus-plus-nv5-verif, éventuellement suivi de -[a-z0-9]+ ; par défaut un nom unique), VERIF_ETAPES (les
-# étapes à jouer, au moins une, par exemple « 1 2 » ; toutes par défaut ; les étapes 4 à 12 demandent la 3, les 6, 9, 11 et 12 aussi la 4),
-# VERIF_GARDER=1 (ne supprime rien, pour enquêter).
+# Variables : VERIF_PROJET (junior-plus-plus-nv5-verif et un suffixe), VERIF_ETAPES et VERIF_GARDER, décrites dans tests/commun.sh. Les étapes
+# 4 à 12 demandent la 3, les 6, 9, 11 et 12 aussi la 4.
 # Compatible bash 3.2 (macOS) et bash 5. Demande docker compose 2.24 ou plus, curl, awk, od, openssl.
-set -u
-# Copie de la sortie d'erreur d'origine : le nettoyage y écrit même si un signal tombe pendant une commande redirigée.
-exec 3>&2
-export LC_ALL=C
 
 cd "$(dirname "$0")/.." || exit 1
-
-image="${1:-}"
-projet="${VERIF_PROJET:-junior-plus-plus-nv5-verif-$$$RANDOM}"
+# shellcheck source=tests/commun.sh
+. tests/commun.sh
+preparer_lancement junior-plus-plus-nv5-verif 12 "${1:-}"
 projet_mdp="$projet-mdp"
-etapes="${VERIF_ETAPES:-1 2 3 4 5 6 7 8 9 10 11 12}"
-
-if [ -z "$image" ]; then
-  echo "Usage : bash tests/verifier-image.sh <image>" >&2
-  exit 2
-fi
-# Le script efface des volumes : il n'accepte que son propre nom, avec au plus un suffixe.
-if ! [[ "$projet" =~ ^junior-plus-plus-nv5-verif(-[a-z0-9]+)?$ ]]; then
-  echo "ÉCHEC : le projet « $projet » n'est pas à ce script : seul junior-plus-plus-nv5-verif, éventuellement suivi de -[a-z0-9]+, est accepté." >&2
-  exit 1
-fi
-nombre_etapes=0
-for etape in $etapes; do
-  case "$etape" in
-    [1-9] | 1[0-2]) nombre_etapes=$((nombre_etapes + 1)) ;;
-    *) echo "ÉCHEC : VERIF_ETAPES ne contient que des numéros de 1 à 12, reçu « $etapes »." >&2; exit 1 ;;
-  esac
-done
-if [ "$nombre_etapes" -eq 0 ]; then
-  echo "ÉCHEC : VERIF_ETAPES ne contient aucune étape (reçu « $etapes ») : rien ne serait vérifié." >&2
-  exit 1
-fi
-
-dossier="$(mktemp -d)" || { echo "ÉCHEC : mktemp a échoué." >&2; exit 1; }
-demarre=non
-debut_script=$SECONDS
-durees=""
-
-echec() {
-  echo "ÉCHEC : $1" >&2
-  shift
-  for ligne in "$@"; do
-    echo "  $ligne" >&2
-  done
-  exit 1
-}
-
-verifier() {
-  [ "$3" = "$2" ] || echec "$1" "attendu : $2" "reçu    : $3"
-  echo "OK : $1 -> $2"
-}
-
-# Le texte contient-il la phrase ? verifier_contient <description> <phrase> <texte>
-verifier_contient() {
-  case "$3" in
-    *"$2"*) echo "OK : $1 -> contient « $2 »" ;;
-    *) echec "$1" "attendu : « $2 »" "reçu    : $3" ;;
-  esac
-}
-
-# Le texte ne contient pas la phrase ? verifier_sans <description> <phrase> <texte>
-verifier_sans() {
-  case "$3" in
-    *"$2"*) echec "$1" "ne devait pas contenir cette valeur (non affichée)." ;;
-    *) echo "OK : $1 -> absent" ;;
-  esac
-}
-
-# Les conteneurs lancés par « docker run » portent ce préfixe : le nettoyage les retrouve.
-prefixe_run="nv5verif-$$"
-# Le nom ne sert pas à retrouver les conteneurs : « --filter name= » cherche une sous-chaîne (le lancement 123 verrait ceux du lancement 1234).
-# Une étiquette à la valeur exacte, propre au lancement (le projet est unique, le numéro de processus s'y ajoute), les désigne.
-etiquette_run="nv5-verif-lancement=$projet-$$"
+projets="$projet $projet_mdp"
+fichiers_compose=(-f compose.prod.yaml)
 
 dc() {
   docker compose -p "$projet" -f compose.prod.yaml "$@" < /dev/null
+}
+
+journaux_echec() {
+  echo "--- journaux du site (dernières lignes)"
+  dc logs --no-color --no-log-prefix --tail 25 app migrate 2>&1
 }
 
 # Le projet du mot de passe spécial (étape 8) : son mot de passe et ses adresses ne passent que par cette fonction, jamais par l'environnement
@@ -127,191 +66,7 @@ dc_mdp() {
   env "POSTGRES_PASSWORD=$mdp" ${mdp_env[@]+"${mdp_env[@]}"} docker compose -p "$projet_mdp" -f compose.prod.yaml "$@" < /dev/null
 }
 
-# Ce qui reste des deux projets et des conteneurs de « docker run » : vide si tout est supprimé.
-restes() {
-  for p in "$projet" "$projet_mdp"; do
-    filtre="label=com.docker.compose.project=$p"
-    docker ps -a --filter "$filtre" --format 'conteneur {{.Names}}' || return 1
-    docker volume ls --filter "$filtre" --format 'volume {{.Name}}' || return 1
-    docker network ls --filter "$filtre" --format 'réseau {{.Name}}' || return 1
-  done
-  docker ps -a --filter "label=$etiquette_run" --format 'conteneur {{.Names}}' || return 1
-}
-
-supprimer_projets() {
-  docker ps -aq --filter "label=$etiquette_run" | while read -r conteneur; do docker rm -f "$conteneur" > /dev/null 2>&1; done
-  for projet_a_supprimer in "$projet" "$projet_mdp"; do
-    docker compose -p "$projet_a_supprimer" -f compose.prod.yaml unpause > /dev/null 2>&1 < /dev/null
-    docker compose -p "$projet_a_supprimer" -f compose.prod.yaml down -v --remove-orphans > "$dossier/arret" 2>&1 < /dev/null \
-      || { cat "$dossier/arret" >&2; return 1; }
-  done
-  reste="$(restes)" || { echo "docker n'a pas répondu : impossible de vérifier ce qui reste." >&2; return 1; }
-  [ -z "$reste" ] || { echo "$reste" >&2; return 1; }
-}
-
-nettoyer() {
-  code=$?
-  exec >&3 2>&3
-  trap '' INT TERM HUP
-  trap - EXIT
-  # Aucune garde de « borne » ne survit au script (elle tuerait, à l'échéance, un processus qui aurait repris son numéro).
-  if [ -f "$dossier/gardes" ]; then
-    while read -r garde; do
-      pkill -P "$garde" 2> /dev/null
-      kill "$garde" 2> /dev/null
-    done < "$dossier/gardes"
-  fi
-  if [ "$demarre" = oui ]; then
-    if [ "$code" -ne 0 ]; then
-      echo "--- journaux du site (dernières lignes)" >&2
-      dc logs --no-color --no-log-prefix --tail 25 app migrate >&2 2>&1
-    fi
-    if [ "${VERIF_GARDER:-}" = 1 ]; then
-      echo "VERIF_GARDER=1 : les projets « $projet » et « $projet_mdp » sont gardés. Pour tout supprimer :" >&2
-      echo "  docker compose -p $projet -f compose.prod.yaml down -v --remove-orphans ; docker compose -p $projet_mdp -f compose.prod.yaml down -v --remove-orphans" >&2
-    else
-      supprimer_projets \
-        || { echo "ÉCHEC : il reste des éléments des projets « $projet » (listés ci-dessus)." >&2; [ "$code" -ne 0 ] || code=1; }
-    fi
-  fi
-  rm -rf "$dossier"
-  exit "$code"
-}
-trap nettoyer EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
-
-for outil in docker curl awk od openssl pkill; do
-  command -v "$outil" > /dev/null || echec "« $outil » est introuvable : installez-le."
-done
-
-aleatoire() {
-  od -An -N"${1:-16}" -tx1 /dev/urandom | tr -d ' \n'
-}
-
-port_libre() {
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-    candidat=$((18000 + $(od -An -N2 -tu2 /dev/urandom | tr -d ' ') % 1000))
-    if ! (exec 4<> "/dev/tcp/127.0.0.1/$candidat") 2> /dev/null; then
-      echo "$candidat"
-      return 0
-    fi
-  done
-  return 1
-}
-
-fin_phase() {
-  durees="$durees$1;$((SECONDS - $2))
-"
-}
-
-etape_jouee() {
-  case " $etapes " in
-    *" $1 "*) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
-# Une commande qui ne dépasse pas N secondes : borne <secondes> <commande...>. Code 124 si elle a été interrompue.
-borne() {
-  limite="$1"
-  shift
-  "$@" &
-  borne_pid=$!
-  ( sleep "$limite"; pkill -P "$borne_pid" 2> /dev/null; kill "$borne_pid" 2> /dev/null; touch "$dossier/borne-$borne_pid" ) &
-  borne_garde=$!
-  # Les gardes sont listées dans un fichier (borne peut tourner dans un « $(...) ») : « nettoyer » tue celles qui restent.
-  echo "$borne_garde" >> "$dossier/gardes"
-  wait "$borne_pid"
-  borne_code=$?
-  pkill -P "$borne_garde" 2> /dev/null
-  kill "$borne_garde" 2> /dev/null
-  wait "$borne_garde" 2> /dev/null
-  if [ -e "$dossier/borne-$borne_pid" ]; then
-    return 124
-  fi
-  return "$borne_code"
-}
-
-# Après une commande bornée : apres_borne <code> <description> <secondes>. Le dépassement est nommé.
-apres_borne() {
-  [ "$1" -ne 124 ] || echec "$2 a dépassé $3 secondes (interrompu)."
-}
-
-sql() {
-  dc exec -T database psql -U app -d app -v ON_ERROR_STOP=1 -qtA -c "$1"
-}
-
-# Attend qu'un service Compose soit « healthy » : attendre_sain <dc ou dc_mdp> <service> <secondes>
-attendre_sain() {
-  depart=$SECONDS
-  while :; do
-    identifiant="$("$1" ps -q "$2")"
-    etat=""
-    [ -z "$identifiant" ] || etat="$(docker inspect -f '{{.State.Health.Status}}' "$identifiant" 2> /dev/null)"
-    [ "$etat" != healthy ] || return 0
-    # Un conteneur arrêté ne deviendra jamais sain : inutile d'attendre la fin du délai.
-    if [ -n "$identifiant" ]; then
-      arret="$(docker inspect -f '{{.State.Status}}' "$identifiant" 2> /dev/null)"
-      case "$arret" in
-        exited | dead) echec "le service $2 ($1) s'est arrêté (code $(docker inspect -f '{{.State.ExitCode}}' "$identifiant"))" ;;
-      esac
-    fi
-    [ $((SECONDS - depart)) -lt "$3" ] || echec "le service $2 ($1) n'est pas devenu sain en $3 secondes" "dernier état : ${etat:-aucun conteneur}"
-    sleep 1
-  done
-}
-
-# -- HTTP : curl avec un fichier de cookies par session. $statut, et les fichiers « entetes » et « corps » du dossier de travail.
-get() {
-  jar="$1"
-  statut="$(curl --silent --show-error --max-time 15 --cookie "$jar" --cookie-jar "$jar" --dump-header "$dossier/entetes" \
-    --output "$dossier/corps" --write-out '%{http_code}' "$site$2")" || echec "GET $2 : curl a échoué (code $?)."
-}
-
-post() {
-  jar="$1"
-  chemin="$2"
-  shift 2
-  arguments=()
-  for champ in "$@"; do
-    arguments+=(--data-urlencode "$champ")
-  done
-  statut="$(curl --silent --show-error --max-time 15 --cookie "$jar" --cookie-jar "$jar" --header "Origin: $site" \
-    --dump-header "$dossier/entetes" --output "$dossier/corps" --write-out '%{http_code}' "${arguments[@]}" "$site$chemin")" \
-    || echec "POST $chemin : curl a échoué (code $?)."
-}
-
-# La valeur d'un champ caché de la dernière page lue.
-champ() {
-  sed -n 's/.*name="'"$(printf '%s' "$1" | sed 's/[][]/\\&/g')"'"[^>]*value="\([^"]*\)".*/\1/p' "$dossier/corps" | head -n 1
-}
-
-# La valeur d'un en-tête de la dernière réponse (le nom sans tenir compte de la casse) : vide s'il est absent.
-entete() {
-  tr -d '\r' < "$dossier/entetes" | awk -F': ' -v nom="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" 'tolower($1) == nom { print substr($0, length($1) + 3); exit }'
-}
-
-emplacement() {
-  entete Location
-}
-
-# connecter <jar> <email> <mot de passe> -> $statut de la réponse au formulaire ; si la connexion échoue, Symfony renvoie vers
-# /connexion, dont la page (avec le message d'erreur) est lue : elle reste dans le fichier « corps ».
-connecter() {
-  rm -f "$1"
-  get "$1" /connexion
-  [ "$statut" = 200 ] || echec "page de connexion" "attendu : 200" "reçu    : $statut"
-  jeton="$(champ _csrf_token)"
-  [ -n "$jeton" ] || echec "le jeton de la page de connexion est introuvable."
-  post "$1" /connexion "_username=$2" "_password=$3" "_csrf_token=$jeton"
-  statut_connexion="$statut"
-  case "$(emplacement)" in
-    */connexion) get "$1" /connexion ;;
-  esac
-  statut="$statut_connexion"
-}
+exiger_outils docker curl awk od openssl pkill
 
 # Un échec de connexion venu « derrière un proxy » : tentative_proxy <email> <adresse du visiteur dans X-Forwarded-For>.
 # Le cookie de session posé par la réponse est renvoyé à la main (curl ne rend pas un cookie Secure sur une connexion http).
@@ -396,16 +151,12 @@ huit_de_front() {
 # n'est encore passée. couper_les_connexions <code d'un lien>
 couper_les_connexions() {
   seq 1 240 | xargs -P 8 -I{} curl --silent --max-time 15 --output /dev/null "$site/$1"
-  ouvertes="$(sql "SELECT count(*) FROM pg_stat_activity WHERE datname = 'app' AND usename = 'app' AND pid <> pg_backend_pid()")"
+  ouvertes="$(connexions_du_site)"
   [ "$ouvertes" -ge 8 ] || echec "les workers n'ont pas ouvert assez de connexions à la base" "connexions : $ouvertes"
   dc restart database > "$dossier/restart" 2>&1 || { cat "$dossier/restart" >&2; echec "docker compose restart database a échoué."; }
-  depart=$SECONDS
-  until dc exec -T database pg_isready -U app -d app > /dev/null 2>&1; do
-    [ $((SECONDS - depart)) -lt 60 ] || echec "la base n'a pas repris en 60 secondes."
-    sleep 0.5
-  done
+  attendre_base 60
   verifier "base redémarrée sous des workers vivants ($ouvertes connexions ouvertes avant) : connexions rouvertes avant l'essai" 0 \
-    "$(sql "SELECT count(*) FROM pg_stat_activity WHERE datname = 'app' AND usename = 'app' AND pid <> pg_backend_pid()")"
+    "$(connexions_du_site)"
 }
 
 # Les dépréciations dans les journaux de « app » et de « migrate » : 0 attendu. Le contrôle : les journaux existent (ils ne sont pas vides),
@@ -765,28 +516,20 @@ if etape_jouee 9; then
 
   # -- La base vraiment redémarrée (docker compose restart) : tous les workers ont une connexion morte.
   dc start database > /dev/null 2>&1 || echec "docker compose start database a échoué."
-  depart=$SECONDS
-  until dc exec -T database pg_isready -U app -d app > /dev/null 2>&1; do
-    [ $((SECONDS - depart)) -lt 60 ] || echec "la base n'a pas repris en 60 secondes."
-    sleep 1
-  done
+  attendre_base 60
   # Une nouvelle chauffe : chaque worker rouvre sa connexion. Ce sont elles que le redémarrage de la base va tuer.
   seq 1 240 | xargs -P 8 -I{} curl --silent --max-time 15 --output /dev/null "$site/$code9"
-  anciennes="$(sql "SELECT count(*) FROM pg_stat_activity WHERE datname = 'app' AND usename = 'app' AND pid <> pg_backend_pid()")"
+  anciennes="$(connexions_du_site)"
   [ "$anciennes" -gt 1 ] || echec "les workers n'ont pas ouvert de connexions à la base" "connexions : $anciennes"
   echo "OK : $anciennes connexions de workers ouvertes juste avant le redémarrage de la base"
   dc restart database > "$dossier/restart" 2>&1 || { cat "$dossier/restart" >&2; echec "docker compose restart database a échoué."; }
-  depart=$SECONDS
-  until dc exec -T database pg_isready -U app -d app > /dev/null 2>&1; do
-    [ $((SECONDS - depart)) -lt 60 ] || echec "la base n'a pas repris en 60 secondes."
-    sleep 0.5
-  done
+  attendre_base 60
   echo "OK : la base a redémarré (docker compose restart database)"
   seq 1 60 | xargs -P 8 -I{} curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}\n' "$site/$code9" > "$dossier/apres"
   verifier "60 redirections à 8 de front juste après le redémarrage : nombre de réponses" 60 "$(wc -l < "$dossier/apres" | tr -d ' ')"
   verifier "60 redirections à 8 de front juste après le redémarrage : réponses 302" 60 "$(grep -c '^302$' "$dossier/apres")"
   verifier "le conteneur « app » n'a pas été redémarré" "$demarre_app" "$(docker inspect -f '{{.State.StartedAt}} {{.RestartCount}} {{.Id}}' "$(dc ps -q app)")"
-  nouvelles="$(sql "SELECT count(*) FROM pg_stat_activity WHERE datname = 'app' AND usename = 'app' AND pid <> pg_backend_pid()")"
+  nouvelles="$(connexions_du_site)"
   [ "$nouvelles" -ge 1 ] || echec "aucune connexion de worker après le redémarrage : les redirections n'ont pas utilisé la base."
   echo "OK : $nouvelles connexions de workers rouvertes après le redémarrage (les $anciennes d'avant étaient mortes)"
   verifier "tous les clics sont comptés (240 + 240 + 60, sauf la panne)" 540 "$(sql "SELECT COALESCE(sum(clicks), 0) FROM daily_click d JOIN link l ON l.id = d.link_id WHERE l.code = '$code9'")"
@@ -828,8 +571,11 @@ if etape_jouee 9; then
   post "$dossier/jar9l" /liens "link[target]=https://example.org/limite-21" "link[_token]=$jeton9"
   verifier "avant la panne : la vingt et unième création est refusée" 429 "$statut"
   # Seize sessions, une par envoi : la première requête d'un worker à la connexion morte donne une erreur 500 et déconnecte le membre (il est relu
-  # de la base), donc une seule session ne montrerait plus rien ensuite.
-  huit_de_front 16 ouvrir_session
+  # de la base), donc une seule session ne montrerait plus rien ensuite. L'une après l'autre : huit connexions du même membre au même instant
+  # dépassent parfois la limite de cinq essais (elle compte un essai avant d'en connaître le résultat).
+  for numero in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+    ouvrir_session "$numero"
+  done
   verifier "seize sessions du membre, avec leur jeton de formulaire" 16 "$(cat "$dossier"/session-*.jeton | grep -c .)"
   liens_avant="$(sql "SELECT count(*) FROM link")"
   couper_les_connexions "$code9"
@@ -1010,8 +756,5 @@ if etape_jouee 12; then
   fin_phase "12 traces actives" "$debut"
 fi
 
-echo
-echo "== Durées =="
-printf '%s' "$durees" | awk -F';' 'NF == 2 { printf "  %-34s %4d s%s\n", $1, $2, ($2 > 60 ? "  (plus d une minute)" : "") }'
-echo "Total : $((SECONDS - debut_script)) s"
+afficher_durees
 echo "TOUT EST OK : l'image $image a passé les $nombre_etapes étapes jouées ($etapes)."
