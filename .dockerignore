@@ -1,5 +1,4 @@
 .git
-.github
 # Aucune clé ni valeur locale dans l'image : ni .env.local, ni les clés de déchiffrement des secrets.
 .env.local*
 .env.*.local*

@@ -13,8 +13,8 @@ use Symfony\Component\Panther\Client;
  * Lancement : « symfony php bin/phpunit --testsuite e2e ». Il faut Docker, l'image, Chrome et un chromedriver de la même version majeure
  * (« vendor/bin/bdi detect drivers »). S'il manque quelque chose, les tests échouent en disant quoi : ils ne sont jamais sautés.
  *
- * Chaque test a son Chrome, avec un profil temporaire et un port libre pour le pilote. En cas d'échec, une capture et le journal de la
- * console vont dans var/e2e/.
+ * Chaque test a son Chrome, avec un profil temporaire et un port libre pour le pilote. En cas d'échec, une capture, le journal de la
+ * console et ceux des conteneurs vont dans var/e2e/.
  *
  * Mêmes variables que Panther : PANTHER_NO_HEADLESS, PANTHER_NO_SANDBOX (exigé par certains runners), PANTHER_CHROME_ARGUMENTS et
  * PANTHER_CHROME_DRIVER_BINARY.
@@ -39,6 +39,7 @@ abstract class E2ETestCase extends TestCase
         try {
             if (null !== $this->client && ($this->status()->isFailure() || $this->status()->isError())) {
                 $this->capture();
+                $this->site->keepLogs();
             }
         } finally {
             // Ferme Chrome et chromedriver, puis efface le profil.

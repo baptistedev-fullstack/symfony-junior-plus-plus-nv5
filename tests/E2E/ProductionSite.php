@@ -2,6 +2,7 @@
 
 namespace App\Tests\E2E;
 
+use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Process\Process;
 
 /**
@@ -71,7 +72,13 @@ final class ProductionSite
         ]);
         // Avant le démarrage : un démarrage interrompu laisse aussi des conteneurs. Sert encore après une erreur fatale ou un Ctrl-C.
         register_shutdown_function($site->remove(...));
-        $site->compose(['up', '-d', '--wait'], 'Le site ne démarre pas');
+        try {
+            $site->compose(['up', '-d', '--wait'], 'Le site ne démarre pas');
+        } catch (\RuntimeException $failure) {
+            $site->keepLogs();
+
+            throw $failure;
+        }
 
         return $site;
     }
@@ -110,6 +117,21 @@ final class ProductionSite
         );
     }
 
+    /**
+     * Après un échec : les journaux de tous les conteneurs, dans var/e2e/. La CI en fait un artefact public, les secrets y sont donc masqués.
+     */
+    public function keepLogs(): void
+    {
+        try {
+            $logs = $this->compose(['logs', '--no-color'], 'Les journaux sont illisibles');
+        } catch (\RuntimeException $failure) {
+            // L'échec du test reste le message utile.
+            $logs = $failure->getMessage();
+        }
+        $logs = str_replace([(string) $this->environment['APP_SECRET'], (string) $this->environment['POSTGRES_PASSWORD']], '[masqué]', $logs);
+        (new Filesystem())->dumpFile(self::ROOT.'/var/e2e/conteneurs.log', $logs);
+    }
+
     private function checkItAnswers(): void
     {
         $answer = @file_get_contents($this->url('/sante/pret'), false, stream_context_create(['http' => ['timeout' => 10, 'ignore_errors' => true]]));
@@ -122,12 +144,14 @@ final class ProductionSite
      * @param list<string>          $command
      * @param array<string, string> $more
      */
-    private function compose(array $command, string $failure, array $more = []): void
+    private function compose(array $command, string $failure, array $more = []): string
     {
         $process = new Process(['docker', 'compose', '-p', $this->project, '-f', 'compose.prod.yaml', ...$command], self::ROOT, $more + $this->environment, timeout: 240);
         if (0 !== $process->run()) {
             throw new \RuntimeException($failure." (image {$this->environment['IMAGE']}).\n".$process->getErrorOutput().$process->getOutput());
         }
+
+        return $process->getOutput();
     }
 
     private function remove(): void

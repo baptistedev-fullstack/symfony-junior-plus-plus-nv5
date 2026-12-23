@@ -11,7 +11,8 @@
 # Variables communes :
 #   VERIF_PROJET    le nom du projet Compose : celui du script, éventuellement suivi de -[a-z0-9]+ (par défaut, un nom unique) ;
 #   VERIF_ETAPES    les étapes à jouer, au moins une, par exemple « 1 2 » (toutes par défaut) ;
-#   VERIF_GARDER=1  ne supprime rien, pour enquêter.
+#   VERIF_GARDER=1  ne supprime rien, pour enquêter ;
+#   VERIF_JOURNAUX  un dossier : après un échec, le journal entier de chaque conteneur y est écrit avant le nettoyage (la CI en fait un artefact).
 # Compatible bash 3.2 (macOS) et bash 5, outils BSD et GNU.
 set -u
 # Copie de la sortie d'erreur d'origine : le nettoyage y écrit même si un signal tombe pendant une commande redirigée.
@@ -120,6 +121,43 @@ supprimer_projets() {
   [ -z "$reste" ] || { echo "$reste" >&2; return 1; }
 }
 
+# Les secrets du lancement sont remplacés par « [masqué] » : en CI, ce qu'un script affiche ou garde après un échec est public. Ils ne valent plus rien
+# une fois les conteneurs supprimés, mais un journal ne doit pas apprendre à en publier. Comparaison à la lettre, sans expression régulière.
+masquer() {
+  MASQUES="${APP_SECRET:-}
+${POSTGRES_PASSWORD:-}
+${MEMBER_PASSWORD:-}
+${mdp:-}
+${mdp_url:-}" awk '
+    BEGIN { nombre = split(ENVIRON["MASQUES"], secrets, "\n") }
+    {
+      ligne = $0
+      for (i = 1; i <= nombre; i++) {
+        if (secrets[i] == "") continue
+        debut = ""
+        while (position = index(ligne, secrets[i])) {
+          debut = debut substr(ligne, 1, position - 1) "[masqué]"
+          ligne = substr(ligne, position + length(secrets[i]))
+        }
+        ligne = debut ligne
+      }
+      gsub(/PHPSESSID=[A-Za-z0-9,%-]+/, "PHPSESSID=[masqué]", ligne)
+      print ligne
+    }'
+}
+
+garder_journaux() {
+  for projet_a_garder in $projets; do
+    docker ps -a --filter "label=com.docker.compose.project=$projet_a_garder" --format '{{.Names}}'
+  done > "$dossier/a-garder"
+  docker ps -a --filter "label=$etiquette_run" --format '{{.Names}}' >> "$dossier/a-garder"
+  mkdir -p "$VERIF_JOURNAUX/$projet" || return 1
+  while read -r conteneur; do
+    docker logs "$conteneur" 2>&1 < /dev/null | masquer > "$VERIF_JOURNAUX/$projet/$conteneur.log"
+  done < "$dossier/a-garder"
+  echo "Journaux de $(wc -l < "$dossier/a-garder" | tr -d ' ') conteneurs gardés dans $VERIF_JOURNAUX/$projet."
+}
+
 nettoyer() {
   code=$?
   exec >&3 2>&3
@@ -134,7 +172,8 @@ nettoyer() {
   fi
   if [ "$demarre" = oui ]; then
     if [ "$code" -ne 0 ]; then
-      journaux_echec >&2
+      journaux_echec 2>&1 | masquer >&2
+      [ -z "${VERIF_JOURNAUX:-}" ] || garder_journaux >&2
     fi
     if [ "${VERIF_GARDER:-}" = 1 ]; then
       echo "VERIF_GARDER=1 : tout est gardé. Pour tout supprimer :" >&2
