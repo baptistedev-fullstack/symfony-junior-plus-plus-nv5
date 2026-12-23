@@ -45,6 +45,8 @@ class SafeTargetValidatorTest extends ConstraintValidatorTestCase
         yield 'http, chemin, requête et ancre' => ['http://example.com/a/b?c=1&d=2#e', null];
         yield 'schéma en majuscules' => ['HTTPS://EXAMPLE.COM/Page', null];
         yield 'port' => ['https://example.com:8443/x', null];
+        yield 'port à 65535' => ['https://example.com:65535/x', null];
+        yield 'adresse non ASCII qui, normalisée, tient dans 2048 caractères' => ['https://exämple.fr/'.str_repeat('é', 300).str_repeat('a', 2048 - \strlen('https://xn--exmple-cua.fr/') - 300 * 6), null];
         yield 'adresse IPv4' => ['http://192.0.2.10/x', null];
         yield 'adresse IPv6' => ['https://[2001:db8::1]/x', null];
         yield 'nom de domaine accentué (IDN)' => ['https://exämple.fr/page', null];
@@ -85,10 +87,14 @@ class SafeTargetValidatorTest extends ConstraintValidatorTestCase
         yield 'marque de droite à gauche' => ["https://example.com/\u{202E}", self::INVALID];
         yield 'octets qui ne sont pas de l\'UTF-8' => ["https://example.com/\xff", self::INVALID];
         yield 'antislash, que les navigateurs lisent comme une barre' => ['https://example.com\\@pirate.example/', self::INVALID];
+        yield 'port à 65536' => ['https://example.com:65536/', self::INVALID];
+        yield 'port à 99999' => ['https://example.com:99999/', self::INVALID];
+        yield 'hôte que l\'intl refuse' => ["https://ex\u{FFFD}mple.fr/", self::INVALID];
         yield 'port impossible' => ['https://example.com:99999999/', self::INVALID];
         yield 'port qui n\'est pas un nombre' => ['https://example.com:http/', self::INVALID];
         yield 'plusieurs hôtes' => ['https://example.com:80:81/', self::INVALID];
         yield 'hôte qui commence par un tiret' => ['https://-example.com/', self::INVALID];
+        yield 'adresse non ASCII qui, normalisée, dépasse 2048 caractères' => ['https://exämple.fr/'.str_repeat('é', 300).str_repeat('a', 2048 - \strlen('https://xn--exmple-cua.fr/') - 300 * 6 + 1), self::INVALID];
         yield '2049 caractères' => ['https://example.com/'.str_repeat('a', 2049 - \strlen('https://example.com/')), self::INVALID];
 
         // Le site lui-même

@@ -17,7 +17,7 @@ class LinkRepository extends ServiceEntityRepository
 {
     public const int PER_PAGE = 20;
 
-    /** Nombre d'essais d'un code libre : avec 54^7 codes possibles, une collision est déjà un événement. */
+    /** Nombre d'essais d'un code libre : avec 55^7 codes possibles, une collision est déjà un événement. */
     public const int MAX_ATTEMPTS = 5;
 
     public function __construct(ManagerRegistry $registry)

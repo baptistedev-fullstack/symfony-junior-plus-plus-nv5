@@ -2,6 +2,7 @@
 
 namespace App\Validator;
 
+use App\Link\TargetNormalizer;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\Validator\Constraint;
 use Symfony\Component\Validator\ConstraintValidator;
@@ -44,6 +45,14 @@ final class SafeTargetValidator extends ConstraintValidator
             return;
         }
 
+        // L'adresse enregistrée est la forme normalisée (TargetNormalizer) : c'est elle qui doit tenir dans la colonne et dans un en-tête.
+        $normalized = TargetNormalizer::normalize($value);
+        if (null === $normalized || \strlen($normalized) > SafeTarget::MAX_LENGTH) {
+            $this->context->buildViolation($constraint->invalidMessage)->addViolation();
+
+            return;
+        }
+
         if ($host === $this->hostOf($this->siteUri)) {
             $this->context->buildViolation($constraint->selfMessage)->addViolation();
         }
@@ -66,7 +75,12 @@ final class SafeTargetValidator extends ConstraintValidator
         // accentué ou en idéogrammes. Un « @ » dans l'autorité, c'est un identifiant, même vide (« https://@hôte ») : il sert à tromper sur
         // l'hôte réel.
         if (1 !== preg_match('#^https?://([^/?\#@]*)(?:[/?\#]|$)#i', $url, $authority)
-            || 1 !== preg_match('/^(\[[0-9a-f:.]+\]|[^:\[\]]+)(?::\d{0,5})?$/i', $authority[1], $hostAndPort)) {
+            || 1 !== preg_match('/^(\[[0-9a-f:.]+\]|[^:\[\]]+)(?::(\d{0,5}))?$/i', $authority[1], $hostAndPort)) {
+            return null;
+        }
+
+        // Cinq chiffres peuvent dépasser le dernier port possible.
+        if ((int) ($hostAndPort[2] ?? 0) > 65535) {
             return null;
         }
 

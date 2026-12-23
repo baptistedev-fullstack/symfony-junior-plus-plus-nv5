@@ -72,6 +72,21 @@ class LinkPagesTest extends LinkWebTestCase
         $this->assertSelectorTextContains('.links > li:first-child', 'https://www.php.net/manual/fr/');
     }
 
+    public function testANonAsciiTargetIsStoredNormalized(): void
+    {
+        $this->logIn('lea@example.com');
+        $this->client->request('GET', '/liens');
+        $this->client->submitForm('Raccourcir', ['link[target]' => 'https://EXÄMPLE.fr/café?q=é%20x']);
+
+        $this->assertResponseRedirects('/liens');
+        $this->assertSame(
+            1,
+            (int) $this->connection()->fetchOne('SELECT COUNT(*) FROM link WHERE target = ?', ['https://xn--exmple-cua.fr/caf%C3%A9?q=%C3%A9%20x']),
+            'L\'adresse enregistrée est en ASCII : hôte en punycode, octets accentués en %XX, %20 inchangé.',
+        );
+        $this->assertSame(0, (int) $this->connection()->fetchOne('SELECT COUNT(*) FROM link WHERE target LIKE ?', ['%é%']));
+    }
+
     #[\PHPUnit\Framework\Attributes\DataProvider('refusedTargets')]
     public function testARefusedTargetShowsItsMessageAndCreatesNothing(string $target, string $message): void
     {

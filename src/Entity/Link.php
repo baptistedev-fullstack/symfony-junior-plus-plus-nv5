@@ -5,6 +5,11 @@ namespace App\Entity;
 use App\Repository\LinkRepository;
 use Doctrine\ORM\Mapping as ORM;
 
+/**
+ * Attention : LinkRepository::createFor() insère par du SQL écrit à la main (INSERT ... ON CONFLICT), qui répète les noms de colonnes
+ * de cette entité. Toute colonne obligatoire ajoutée ici doit l'être aussi dans cet INSERT : rien ne le signale à la compilation,
+ * seul LinkRepositoryTest échoue.
+ */
 #[ORM\Entity(repositoryClass: LinkRepository::class)]
 #[ORM\UniqueConstraint(name: 'UNIQ_LINK_CODE', fields: ['code'])]
 class Link

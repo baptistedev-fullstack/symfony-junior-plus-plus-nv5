@@ -2,8 +2,11 @@
 
 namespace App\Tests\Command;
 
+use App\Command\CreateMemberCommand;
 use App\Entity\Member;
+use App\Repository\MemberRepository;
 use Doctrine\DBAL\Connection;
+use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Console\Command\Command;
@@ -11,6 +14,7 @@ use Symfony\Component\Console\Helper\QuestionHelper;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\HttpKernel\KernelInterface;
 use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
+use Symfony\Component\Validator\Validator\ValidatorInterface;
 
 class CreateMemberCommandTest extends KernelTestCase
 {
@@ -47,6 +51,33 @@ class CreateMemberCommandTest extends KernelTestCase
         $this->assertSame(Command::FAILURE, $duplicate->getStatusCode());
         $this->assertStringContainsString('déjà cette adresse', $duplicate->getDisplay());
         $this->assertSame(1, $this->membersWith('nina@example.com'), 'L\'adresse est comparée sans tenir compte des majuscules.');
+    }
+
+    /**
+     * Deux commandes en même temps : la seconde ne voit pas le membre de la première lors du contrôle préalable, et c'est la contrainte
+     * d'unicité de la base qui la refuse. Le contrôle préalable est ici aveuglé, avec un membre déjà en base.
+     */
+    public function testTheUniqueConstraintIsTheSafetyNetWhenTheEarlyCheckMissesTheDuplicate(): void
+    {
+        $this->createMember(['email' => 'course@example.com', 'name' => 'Première'], password: 'motdepasse-solide');
+        $this->assertSame(1, $this->membersWith('course@example.com'));
+
+        $blindRepository = $this->createStub(MemberRepository::class);
+        $blindRepository->method('findOneBy')->willReturn(null);
+        $container = self::getContainer();
+        $blind = new CreateMemberCommand(
+            $container->get(EntityManagerInterface::class),
+            $blindRepository,
+            $container->get(UserPasswordHasherInterface::class),
+            $container->get(ValidatorInterface::class),
+        );
+        $tester = new CommandTester(new Command(null, $blind));
+        putenv(self::VARIABLE.'=motdepasse-solide');
+        $status = $tester->execute(['email' => 'course@example.com', 'name' => 'Seconde'], ['interactive' => false]);
+
+        $this->assertSame(Command::FAILURE, $status);
+        $this->assertStringContainsString('Un membre a déjà cette adresse email.', $tester->getDisplay());
+        $this->assertSame(1, $this->membersWith('course@example.com'), 'Le second membre n\'est pas créé.');
     }
 
     public function testThePasswordIsHashedAndTheMemberKeepsTheirName(): void

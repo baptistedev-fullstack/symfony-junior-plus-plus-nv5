@@ -6,6 +6,7 @@ use App\Entity\Member;
 use App\Form\LinkType;
 use App\Link\CodeGenerator;
 use App\Link\ShortUrl;
+use App\Link\TargetNormalizer;
 use App\Repository\LinkRepository;
 use Doctrine\ORM\EntityManagerInterface;
 use Psr\Clock\ClockInterface;
@@ -55,7 +56,9 @@ final class LinkController extends AbstractController
         if ($form->isSubmitted() && $form->isValid()) {
             /** @var array{target: string} $data */
             $data = $form->getData();
-            $link = $this->links->createFor($member, $data['target'], $this->codes, $this->clock->now());
+            // SafeTarget a déjà vérifié l'hôte : un null ici serait une incohérence, pas une saisie.
+            $target = TargetNormalizer::normalize($data['target']) ?? throw new \LogicException('L\'adresse validée n\'a pas pu être normalisée.');
+            $link = $this->links->createFor($member, $target, $this->codes, $this->clock->now());
             $this->addFlash('success', \sprintf('Lien créé : %s', $this->shortUrl->for($link)));
 
             return $this->redirectToRoute('app_link_index');
