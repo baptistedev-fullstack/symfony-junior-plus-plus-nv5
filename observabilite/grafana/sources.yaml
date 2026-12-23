@@ -1,4 +1,5 @@
 # Les trois sources de Grafana et leurs liens : mesure -> trace, trace -> journaux, journal -> trace.
+# Les adresses passent par « sources » (observabilite/Caddyfile), qui ne laisse passer que les lectures.
 # « $$ » écrit un « $ » : sans le doubler, Grafana y chercherait une variable d'environnement.
 apiVersion: 1
 
@@ -6,7 +7,7 @@ datasources:
   - name: Prometheus
     uid: prometheus
     type: prometheus
-    url: http://prometheus:9090
+    url: http://sources:9090
     isDefault: true
     jsonData:
       timeInterval: 5s
@@ -19,7 +20,7 @@ datasources:
   - name: Loki
     uid: loki
     type: loki
-    url: http://loki:3100
+    url: http://sources:3100
     jsonData:
       derivedFields:
         # La métadonnée posée par Alloy, qui vaut pour les lignes de Symfony, celles de Caddy et les lignes coupées.
@@ -33,7 +34,7 @@ datasources:
   - name: Tempo
     uid: tempo
     type: tempo
-    url: http://tempo:3200
+    url: http://sources:3200
     jsonData:
       tracesToLogsV2:
         datasourceUid: loki

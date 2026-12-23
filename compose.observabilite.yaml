@@ -37,7 +37,9 @@ services:
     command:
       - --config.file=/etc/prometheus/prometheus.yaml
       - --storage.tsdb.path=/prometheus
+      # La première limite atteinte l'emporte : l'âge seul ne borne pas la place prise sur le disque.
       - --storage.tsdb.retention.time=24h
+      - --storage.tsdb.retention.size=1GB
       - --log.level=warn
       # Tempo écrit ici les durées par route.
       - --web.enable-remote-write-receiver
@@ -101,6 +103,26 @@ services:
       timeout: 5s
       retries: 12
 
+  # Grafana ne joint pas les trois sources lui-même : ce Caddy ne laisse passer que les lectures. Voir observabilite/Caddyfile.
+  sources:
+    <<: *durci
+    # caddy:2.11.9-alpine
+    image: caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    # Un identifiant sans compte connu, comme pour le site : l'image démarre en root sans cette ligne.
+    user: "10001:10001"
+    networks: [default, grafana]
+    volumes:
+      - ./observabilite/Caddyfile:/etc/caddy/Caddyfile:ro
+    tmpfs:
+      # Caddy y pose un verrou au démarrage, même sans certificat à garder.
+      - /data:uid=10001,gid=10001,size=1m
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "3100"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    depends_on: [prometheus, loki, tempo]
+
   grafana:
     <<: *durci
     # grafana/grafana:13.4.1
@@ -111,10 +133,11 @@ services:
       GF_SERVER_DOMAIN: 127.0.0.1
       GF_SERVER_ENFORCE_DOMAIN: "true"
       GF_SERVER_ROOT_URL: "http://127.0.0.1:${GRAFANA_PORT:-3000}/"
-      # Sans compte : acceptable parce que le port n'est ouvert que sur 127.0.0.1. Le visiteur lit et ne change rien (Viewer) ;
-      # VIEWERS_CAN_EDIT lui ouvre la page Explore, où s'affichent les traces et les journaux. Grafana dit ce réglage déprécié et conseille le
-      # rôle Editor, qui peut créer et modifier des tableaux, et que Grafana déprécie aussi pour un visiteur sans compte. Aucun compte admin
-      # n'est créé, et les deux façons de se connecter sont coupées.
+      # Sans compte : acceptable parce que le port n'est ouvert que sur 127.0.0.1. Le visiteur (Viewer) ne modifie ni les tableaux ni les
+      # sources, et ne lit que ce que laisse passer « sources ». Il peut encore écrire dans la base de Grafana des liens courts et son
+      # historique de requêtes : sans effet sur le reste. VIEWERS_CAN_EDIT lui ouvre la page Explore, où s'affichent les traces et les
+      # journaux. Grafana dit ce réglage déprécié et conseille le rôle Editor, qui peut créer et modifier des tableaux, et que Grafana déprécie
+      # aussi pour un visiteur sans compte. Aucun compte admin n'est créé, et les deux façons de se connecter sont coupées.
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_USERS_VIEWERS_CAN_EDIT: "true"
@@ -137,6 +160,8 @@ services:
       # Les mesures de Grafana lui-même (/metrics) : personne ne les lit.
       GF_METRICS_ENABLED: "false"
       GF_LOG_LEVEL: warn
+    # Son propre réseau : Loki, Tempo et Prometheus n'y sont pas.
+    networks: [grafana]
     ports:
       - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
     volumes:
@@ -151,7 +176,10 @@ services:
       interval: 5s
       timeout: 5s
       retries: 24
-    depends_on: [prometheus, loki, tempo]
+    depends_on: [sources]
+
+networks:
+  grafana:
 
 volumes:
   prometheus_data:

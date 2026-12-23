@@ -12,7 +12,7 @@ use Symfony\Component\Yaml\Yaml;
 class ObservabilityConfigTest extends TestCase
 {
     private const string ROOT = __DIR__.'/../..';
-    private const array TOOLS = ['prometheus', 'loki', 'tempo', 'alloy', 'grafana'];
+    private const array TOOLS = ['prometheus', 'loki', 'tempo', 'alloy', 'sources', 'grafana'];
 
     private function file(string $path): string
     {
@@ -93,7 +93,7 @@ class ObservabilityConfigTest extends TestCase
         $this->assertArrayNotHasKey('image', $services['app'], "L'image du site reste celle de compose.prod.yaml.");
 
         foreach (self::TOOLS as $name) {
-            $this->assertMatchesRegularExpression('/^(grafana|prom)\/[a-z]+@sha256:[0-9a-f]{64}$/', $services[$name]['image']);
+            $this->assertMatchesRegularExpression('/^(?:(?:grafana|prom)\/)?[a-z]+@sha256:[0-9a-f]{64}$/', $services[$name]['image']);
         }
     }
 
@@ -151,8 +151,8 @@ class ObservabilityConfigTest extends TestCase
             $this->assertTrue($service['read_only'], $name);
             $this->assertSame(['ALL'], $service['cap_drop'], $name);
             $this->assertSame(['no-new-privileges:true'], $service['security_opt'], $name);
-            // L'image d'Alloy tourne en root par défaut ; les quatre autres ont déjà leur utilisateur.
-            $this->assertSame('alloy' === $name ? '473:473' : null, $service['user'] ?? null, $name);
+            // Les images d'Alloy et de Caddy tournent en root par défaut ; les quatre autres ont déjà leur utilisateur.
+            $this->assertSame(['alloy' => '473:473', 'sources' => '10001:10001'][$name] ?? null, $service['user'] ?? null, $name);
         }
     }
 
@@ -175,11 +175,63 @@ class ObservabilityConfigTest extends TestCase
         }
     }
 
+    /**
+     * « GET /ingester/shutdown » arrête Loki, et le proxy de Grafana le transmettait, sans compte. Grafana ne joint donc que « sources », qui
+     * ne laisse passer que des lectures.
+     */
+    public function testGrafanaOnlyReachesTheReadOnlyProxy(): void
+    {
+        $services = $this->services('compose.observabilite.yaml');
+
+        $this->assertSame(['grafana'], $services['grafana']['networks']);
+        foreach ($services as $name => $service) {
+            if (!\in_array($name, ['grafana', 'sources'], true)) {
+                $this->assertNotContains('grafana', $service['networks'] ?? ['default'], $name);
+            }
+        }
+        $this->assertEqualsCanonicalizing(['default', 'grafana'], $services['sources']['networks']);
+
+        foreach (Yaml::parse($this->file('observabilite/grafana/sources.yaml'))['datasources'] as $source) {
+            $this->assertStringStartsWith('http://sources:', $source['url'], $source['name']);
+        }
+    }
+
+    public function testTheReadOnlyProxyRefusesWhatIsNotOnItsList(): void
+    {
+        $caddyfile = $this->file('observabilite/Caddyfile');
+
+        $this->assertMatchesRegularExpression('/^\tadmin off$/m', $caddyfile);
+        // La règle commune : la liste, sinon 403. Aucun autre chemin vers une source.
+        $this->assertStringContainsString("(lecture) {\n\thandle @lecture {\n\t\treverse_proxy {args[0]}\n\t}\n\thandle {\n\t\trespond 403\n\t}\n}", $caddyfile);
+        $this->assertSame(1, substr_count($caddyfile, 'reverse_proxy'));
+        preg_match_all('/^\timport lecture (\S+)$/m', $caddyfile, $imports);
+        $this->assertSame(['loki:3100', 'tempo:3200', 'prometheus:9090'], $imports[1]);
+
+        // L'adresse brute, telle qu'elle part vers la source : « path » la nettoie avant de comparer, et deux lectures différentes de la même
+        // adresse ouvrent un contournement.
+        $this->assertDoesNotMatchRegularExpression('/^\s*path(_regexp)?\s/m', $caddyfile);
+        preg_match_all('/^\s*vars_regexp \{http\.request\.uri\} (\S+)$/m', $caddyfile, $matches);
+        $this->assertCount(3, $matches[1]);
+        foreach ($matches[1] as $pattern) {
+            $this->assertMatchesRegularExpression('/^\^\/.*\(\?:\\\\\?\|\$\)$/', $pattern, 'Ancrée au début et à la fin du chemin.');
+            foreach ([
+                '/ingester/shutdown', '/ingester/flush_shutdown', '/ingester/prepare_shutdown', '/flush', '/shutdown', '/log_level', '/config', '/metrics',
+                '/debug/pprof/profile', '/-/quit', '/-/reload', '/loki/api/v1/push', '/loki/api/v1/delete', '/loki/api/v1/rules', '/api/v1/write',
+                '/api/v1/admin/tsdb/delete_series', '/api/v1/otlp/v1/metrics', '/api/overrides', '//ingester/shutdown', '/INGESTER/shutdown',
+                '/loki/api/v1/query/../../../../ingester/shutdown', '/loki/api/v1/label/../../../../ingester/shutdown', '/loki/api/v1/label/%2e%2e/values',
+                '/loki/api/v1/label/..%2f..%2f..%2f..%2fingester%2fshutdown%3f/values', '/./ingester/shutdown', '/%69ngester/shutdown',
+            ] as $path) {
+                $this->assertDoesNotMatchRegularExpression('#'.$pattern.'#', $path);
+            }
+        }
+    }
+
     public function testDataIsKeptOneDay(): void
     {
         $loki = Yaml::parse($this->file('observabilite/loki.yaml'));
 
         $this->assertContains('--storage.tsdb.retention.time=24h', $this->services('compose.observabilite.yaml')['prometheus']['command']);
+        $this->assertContains('--storage.tsdb.retention.size=1GB', $this->services('compose.observabilite.yaml')['prometheus']['command'], "L'âge seul ne borne pas la taille.");
         $this->assertSame('24h', $loki['limits_config']['retention_period']);
         $this->assertTrue($loki['compactor']['retention_enabled'], 'Sans lui, Loki garde tout malgré retention_period.');
         $this->assertStringContainsString('block_retention: 24h', $this->file('observabilite/tempo.yaml'));
@@ -195,9 +247,15 @@ class ObservabilityConfigTest extends TestCase
         foreach (['request', 'response'] as $side) {
             $this->assertStringContainsString('^http\\\\.'.$side.'\\\\.header\\\\.', $alloy, "En-têtes : $side.");
         }
-        // Ceux-là sont dans les événements du span et dans son statut, hors de portée de otelcol.processor.attributes.
-        foreach (['exception.message', 'exception.stacktrace'] as $attribute) {
-            $this->assertStringContainsString('delete_key(attributes, \"'.$attribute.'\")', $alloy);
+        // Hors de portée de otelcol.processor.attributes : la ressource, les événements du span et son statut.
+        preg_match_all('/context\s*=\s*"(\w+)"\s*statements = \[(.*?)\n\t\t\]/s', $alloy, $matches);
+        $contexts = array_combine($matches[1], $matches[2]);
+        $this->assertEqualsCanonicalizing(['resource', 'span', 'spanevent'], array_keys($contexts));
+        foreach ($contexts as $context => $statements) {
+            $this->assertStringContainsString('delete_matching_keys(attributes, ', $statements, $context);
+            foreach (['user_agent', 'url', 'client', 'network', 'exception', 'http'] as $prefix) {
+                $this->assertStringContainsString($prefix, $statements, "$context, $prefix");
+            }
         }
         $this->assertStringContainsString('set(status.message, \"\")', $alloy);
     }
@@ -246,6 +304,17 @@ class ObservabilityConfigTest extends TestCase
                 foreach ($matches[1] as $selector) {
                     $this->assertStringContainsString('handler="php"', $selector, $title);
                 }
+            }
+        }
+    }
+
+    /** Sur 24 h, un panneau a un point toutes les quelques minutes : une fenêtre fixe d'une minute perd ce qui tombe entre deux points. */
+    public function testNoMeasureHasAFixedWindow(): void
+    {
+        foreach ($this->promQl() as $title => $expressions) {
+            preg_match_all('/\[([^\]]+)\]/', implode("\n", $expressions), $matches);
+            foreach ($matches[1] as $window) {
+                $this->assertSame('$__rate_interval', $window, $title);
             }
         }
     }

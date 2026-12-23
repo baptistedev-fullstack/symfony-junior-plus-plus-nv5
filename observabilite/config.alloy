@@ -120,28 +120,34 @@ otelcol.processor.attributes "visiteur" {
 	}
 }
 
-// Les textes libres d'une erreur sont dans un événement du span et dans son statut, que le composant précédent ne modifie pas.
-// exception.type reste, et le journal garde le détail : on le retrouve par trace_id.
+// Ce que le composant précédent ne voit pas : la ressource, les événements du span et son statut. Les textes libres d'une erreur y sont.
+// exception.type reste, et le journal garde le détail : on le retrouve par trace_id. Les attributs d'un lien entre spans et ceux de la
+// bibliothèque (scope) ne sont pas filtrés : le site n'y écrit rien du visiteur.
 // Le nom du span porte la méthode HTTP envoyée par le visiteur, n'importe quel mot. Tempo en fait une étiquette de ses mesures : une méthode
 // inconnue prend un nom fixe, sinon un robot créerait autant de séries qu'il invente de méthodes.
 otelcol.processor.transform "textes_libres" {
 	error_mode = "propagate"
 
 	trace_statements {
+		context    = "resource"
+		statements = [
+			"delete_matching_keys(attributes, \"^(user_agent[.]original|url[.](full|query)|client[.]address|network[.]peer[.]address|exception[.](message|stacktrace)|http[.](request|response)[.]header[.].*)$\")",
+		]
+	}
+
+	trace_statements {
 		context    = "span"
 		statements = [
 			"set(name, \"méthode inconnue\") where kind == SPAN_KIND_SERVER and not IsMatch(name, \"^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)( |$)\")",
 			"set(status.message, \"\")",
-			"delete_key(attributes, \"exception.message\")",
-			"delete_key(attributes, \"exception.stacktrace\")",
+			"delete_matching_keys(attributes, \"^(user_agent[.]original|url[.](full|query)|client[.]address|network[.]peer[.]address|exception[.](message|stacktrace)|http[.](request|response)[.]header[.].*)$\")",
 		]
 	}
 
 	trace_statements {
 		context    = "spanevent"
 		statements = [
-			"delete_key(attributes, \"exception.message\")",
-			"delete_key(attributes, \"exception.stacktrace\")",
+			"delete_matching_keys(attributes, \"^(user_agent[.]original|url[.](full|query)|client[.]address|network[.]peer[.]address|exception[.](message|stacktrace)|http[.](request|response)[.]header[.].*)$\")",
 		]
 	}
 
