@@ -147,12 +147,10 @@ huit_de_front() {
   done
 }
 
-# Chaque worker ouvre sa connexion à la base (240 redirections), puis la base redémarre : toutes ces connexions sont mortes, et aucune requête
-# n'est encore passée. couper_les_connexions <code d'un lien>
+# Huit workers ouvrent leur connexion à la base, puis la base redémarre : toutes ces connexions sont mortes, et aucune requête n'est encore passée.
+# couper_les_connexions <code d'un lien>
 couper_les_connexions() {
-  seq 1 240 | xargs -P 8 -I{} curl --silent --max-time 15 --output /dev/null "$site/$1"
-  ouvertes="$(connexions_du_site)"
-  [ "$ouvertes" -ge 8 ] || echec "les workers n'ont pas ouvert assez de connexions à la base" "connexions : $ouvertes"
+  ouvrir_connexions 8 "$site/$1"
   dc restart database > "$dossier/restart" 2>&1 || { cat "$dossier/restart" >&2; echec "docker compose restart database a échoué."; }
   attendre_base 60
   verifier "base redémarrée sous des workers vivants ($ouvertes connexions ouvertes avant) : connexions rouvertes avant l'essai" 0 \
@@ -517,10 +515,9 @@ if etape_jouee 9; then
   # -- La base vraiment redémarrée (docker compose restart) : tous les workers ont une connexion morte.
   dc start database > /dev/null 2>&1 || echec "docker compose start database a échoué."
   attendre_base 60
-  # Une nouvelle chauffe : chaque worker rouvre sa connexion. Ce sont elles que le redémarrage de la base va tuer.
-  seq 1 240 | xargs -P 8 -I{} curl --silent --max-time 15 --output /dev/null "$site/$code9"
-  anciennes="$(connexions_du_site)"
-  [ "$anciennes" -gt 1 ] || echec "les workers n'ont pas ouvert de connexions à la base" "connexions : $anciennes"
+  # Les workers rouvrent leur connexion. Ce sont elles que le redémarrage de la base va tuer.
+  ouvrir_connexions 8 "$site/$code9"
+  anciennes="$ouvertes"
   echo "OK : $anciennes connexions de workers ouvertes juste avant le redémarrage de la base"
   dc restart database > "$dossier/restart" 2>&1 || { cat "$dossier/restart" >&2; echec "docker compose restart database a échoué."; }
   attendre_base 60
@@ -532,7 +529,7 @@ if etape_jouee 9; then
   nouvelles="$(connexions_du_site)"
   [ "$nouvelles" -ge 1 ] || echec "aucune connexion de worker après le redémarrage : les redirections n'ont pas utilisé la base."
   echo "OK : $nouvelles connexions de workers rouvertes après le redémarrage (les $anciennes d'avant étaient mortes)"
-  verifier "tous les clics sont comptés (240 + 240 + 60, sauf la panne)" 540 "$(sql "SELECT COALESCE(sum(clicks), 0) FROM daily_click d JOIN link l ON l.id = d.link_id WHERE l.code = '$code9'")"
+  verifier "tous les clics sont comptés (240 + 8 + 60, sauf la panne)" 308 "$(sql "SELECT COALESCE(sum(clicks), 0) FROM daily_click d JOIN link l ON l.id = d.link_id WHERE l.code = '$code9'")"
   get "$dossier/jar9" /sante/pret
   verifier "après le redémarrage : /sante/pret" 200 "$statut"
 

@@ -275,6 +275,19 @@ connexions_du_site() {
   sql "SELECT count(*) FROM pg_stat_activity WHERE datname = 'app' AND usename = 'app' AND pid <> pg_backend_pid()"
 }
 
+# ouvrir_connexions <nombre> <adresse d'un lien> : autant de workers ont une connexion ouverte à la base. Pose $ouvertes.
+# Un verrou de trois secondes sur les liens retient les visiteurs ensemble : chacun occupe son propre worker, que la machine soit lente ou rapide. Sans
+# lui, sous Linux, trois à cinq workers suffisaient à servir des centaines de redirections à huit de front.
+ouvrir_connexions() {
+  sql "BEGIN; LOCK TABLE link; SELECT pg_sleep(3); COMMIT" > /dev/null &
+  verrou=$!
+  sleep 1
+  seq 1 "$1" | xargs -P "$1" -I{} curl --silent --max-time 15 ${curl_options[@]+"${curl_options[@]}"} --output /dev/null "$2"
+  wait "$verrou" || echec "le verrou sur les liens a échoué."
+  ouvertes="$(connexions_du_site)"
+  [ "$ouvertes" -ge "$1" ] || echec "les workers n'ont pas ouvert assez de connexions à la base (FrankenPHP en lance deux par processeur : il en faut $1)" "connexions : $ouvertes"
+}
+
 # -- HTTP : curl avec un fichier de cookies par session. $statut, et les fichiers « entetes » et « corps » du dossier de travail.
 # Un script peut ajouter des options à chaque appel dans le tableau « curl_options ».
 # S'il pose « fichier_traces », l'identifiant de trace de chaque réponse y est ajouté.

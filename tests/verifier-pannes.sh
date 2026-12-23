@@ -409,12 +409,10 @@ if etape_jouee 4; then
   echo "== 4. Base redémarrée sous des workers connectés =="
   debut=$SECONDS
   # Chaque worker ouvre sa connexion : c'est elle que le redémarrage de la base va tuer.
-  redirections 80 chauffe
-  connexions="$(connexions_du_site)"
-  [ "$connexions" -ge 2 ] || echec "les workers n'ont pas ouvert de connexions à la base : l'essai ne prouverait rien" "connexions : $connexions"
+  ouvrir_connexions "$workers" "$site/$code_lien"
   dc restart database > "$dossier/restart" 2>&1 || { cat "$dossier/restart" >&2; echec "docker compose restart database a échoué."; }
   attendre_base 60
-  verifier "les $connexions connexions des workers sont mortes : connexions ouvertes avant l'essai" 0 "$(connexions_du_site)"
+  verifier "les $ouvertes connexions des workers sont mortes : connexions ouvertes avant l'essai" 0 "$(connexions_du_site)"
   redirections 60 apres
   verifier "base redémarrée : redirections en 302 sur 60" 60 "$(grep -c '^302 ' "$dossier/apres")"
   meme_site
