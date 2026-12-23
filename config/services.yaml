@@ -49,12 +49,12 @@ when@test:
             public: true
 
         # Sous test, le noyau garde une session factice : le gestionnaire PostgreSQL n'est jamais appelé par une requête. StorageTest le
-        # demande donc lui-même (d'où public), et la base de test, comme tout le reste (APP_CACHE_DSN vise la même base que DATABASE_URL
-        # avec « _test »).
+        # demande donc lui-même (d'où public). Il vise la base de test, celle de la connexion de Doctrine : DATABASE_URL, elle, n'a pas
+        # le suffixe « _test ».
         Symfony\Component\HttpFoundation\Session\Storage\Handler\PdoSessionHandler:
             public: true
-            arguments:
-                - '%env(APP_CACHE_DSN)%'
+            factory: ['App\Tests\Support\TestSessionHandlerFactory', 'create']
+            arguments: ['@database_connection']
 
         # Ce que les tests de la redirection regardent. Le journal des erreurs (monolog.yaml, gestionnaire « recorder ») : la redirection
         # doit y laisser le code du lien, jamais sa destination. Le compteur de requêtes SQL : la liste des liens n'en envoie pas une par

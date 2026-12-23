@@ -12,8 +12,8 @@ class StorageTest extends LinkWebTestCase
 {
     public function testSessionsAndLimitersLiveInPostgres(): void
     {
-        // Les compteurs : une tentative de connexion ratée et une création de lien laissent chacune une ligne dans cache_items,
-        // lue ici par la connexion de la base, qui n'est pas celle du cache (LinkWebTestCase a vidé le cache avant le test).
+        // Les compteurs : une tentative de connexion ratée et une création de lien laissent chacune une ligne dans cache_items
+        // (LinkWebTestCase a vidé le cache avant le test).
         $this->assertSame(0, $this->cacheRows(), 'Le test part d\'un cache vide.');
 
         $this->client->request('GET', '/connexion');

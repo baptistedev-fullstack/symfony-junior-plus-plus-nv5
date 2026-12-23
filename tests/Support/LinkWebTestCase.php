@@ -28,8 +28,8 @@ abstract class LinkWebTestCase extends WebTestCase
         $this->entityManager = static::getContainer()->get(EntityManagerInterface::class);
         static::getContainer()->get(AppFixtures::class)->load($this->entityManager);
         $this->entityManager->clear();
-        // Les compteurs des limites (connexion, création de liens) sont dans PostgreSQL, par une connexion à part : le retour en
-        // arrière de chaque test ne les efface pas. Même stockage qu'en production, vidé avant chaque test (voir progress.md, ruling 1).
+        // Les compteurs des limites (connexion, création de liens) sont dans PostgreSQL, comme en production, et dans la transaction du
+        // test. Vidés d'abord : une ligne validée hors d'un test fausserait les comptes.
         static::getContainer()->get('cache.app')->clear();
     }
 

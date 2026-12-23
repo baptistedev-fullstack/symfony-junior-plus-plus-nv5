@@ -3,13 +3,9 @@
 // Usage : php docker/verifier-environnement.php
 //
 // Code 1, avec une phrase par problème sur la sortie d'erreur, si :
-//   - APP_SECRET, DATABASE_URL, APP_CACHE_DSN ou DEFAULT_URI est vide ou absent ;
+//   - APP_SECRET, DATABASE_URL ou DEFAULT_URI est vide ou absent ;
 //   - APP_SECRET vaut une valeur écrite dans le dépôt (publique) ou fait moins de 32 octets ;
 //   - DATABASE_URL ne s'analyse pas : le plus souvent, un caractère spécial du mot de passe n'est pas encodé ;
-//   - APP_CACHE_DSN n'est pas un DSN PDO « pgsql: » (le seul format que cache.default_provider accepte pour PostgreSQL) fait de segments
-//     « nom=valeur » séparés par « ; » : noms host, port, dbname, user, password et sslmode, chacun une fois au plus, valeurs sans espace,
-//     apostrophe ni barre oblique inverse. PDO coupe le DSN à chaque « ; » : un mot de passe qui en contient serait lu comme d'autres
-//     paramètres (et un morceau en irait au journal). Le remède : un DSN sans password=… et la variable PGPASSWORD ;
 //   - DEFAULT_URI ne commence pas par http:// ou https:// ; DATABASE_URL n'est pas une adresse postgresql:// ;
 //   - SYMFONY_TRUSTED_PROXIES contient un sous-réseau « /0 » (toutes les adresses de confiance : n'importe qui choisirait son adresse IP) ;
 //   - DEFAULT_URI est en https et SYMFONY_TRUSTED_PROXIES est vide : l'image ne parle que HTTP, donc un site en https est derrière un proxy.
@@ -23,8 +19,6 @@ const SECRETS_DU_DEPOT = [
     '29243fb1cf8e70887e182944da2657cb', // .env.dev
     '$ecretf0rt3st', // .env.test
 ];
-
-const CONSEIL_CACHE = 'donnez un APP_CACHE_DSN sans password=… et le mot de passe par la variable PGPASSWORD.';
 
 const CONSEIL_MOT_DE_PASSE = 'Un caractère spécial du mot de passe doit être encodé, par exemple %40 pour @.';
 
@@ -67,30 +61,9 @@ function probleme_adresse_de_base(string $adresse): ?string
     return null;
 }
 
-/** La raison pour laquelle le DSN du cache n'est pas accepté, ou null. Ne cite jamais une valeur. */
-function probleme_dsn_du_cache(string $dsn): ?string
-{
-    if (!str_starts_with($dsn, 'pgsql:')) {
-        return 'doit commencer par « pgsql: » (par exemple pgsql:host=database;port=5432;dbname=app;user=app). Si le mot de passe contient un « ; » : '.CONSEIL_CACHE;
-    }
-    $vus = [];
-    foreach (explode(';', substr($dsn, \strlen('pgsql:'))) as $segment) {
-        if (1 !== preg_match('/^(host|port|dbname|user|password|sslmode)=[^\s\'\\\\]+\z/', $segment, $morceaux)) {
-            return 'n\'est pas un DSN « pgsql: » valable : ce doit être une suite de « nom=valeur » séparés par « ; » (noms permis : host, port, dbname, user, password, sslmode ; valeurs sans espace, '
-                .'apostrophe ni barre oblique inverse). Un « ; » dans le mot de passe coupe le DSN : '.CONSEIL_CACHE;
-        }
-        if (isset($vus[$morceaux[1]])) {
-            return 'répète un paramètre du DSN « pgsql: ». Un « ; » dans le mot de passe coupe le DSN : '.CONSEIL_CACHE;
-        }
-        $vus[$morceaux[1]] = true;
-    }
-
-    return null;
-}
-
 $problemes = [];
 
-foreach (['APP_SECRET', 'DATABASE_URL', 'APP_CACHE_DSN', 'DEFAULT_URI'] as $nom) {
+foreach (['APP_SECRET', 'DATABASE_URL', 'DEFAULT_URI'] as $nom) {
     if (null === valeur($nom)) {
         $problemes[$nom] = 'est absente ou vide.';
     }
@@ -111,11 +84,6 @@ if (null !== $secret) {
 $base = valeur('DATABASE_URL');
 if (null !== $base && null !== ($raison = probleme_adresse_de_base($base))) {
     $problemes['DATABASE_URL'] = 'ne s\'analyse pas : '.$raison;
-}
-
-$cache = valeur('APP_CACHE_DSN');
-if (null !== $cache && null !== ($raison = probleme_dsn_du_cache($cache))) {
-    $problemes['APP_CACHE_DSN'] = $raison;
 }
 
 $adresse_publique = valeur('DEFAULT_URI');

@@ -1,6 +1,8 @@
 # yaml-language-server: $schema=../schema.json
 cache:
     # Le cache applicatif (cache.app) est dans PostgreSQL : les compteurs des limites (connexion, création de liens) survivent
-    # au remplacement du conteneur. L'adaptateur se déduit du DSN ; « app » ne peut pas s'y ajouter.
+    # au remplacement du conteneur. Il passe par la connexion de Doctrine (DATABASE_URL), qui se rouvre après une coupure.
+    # Pas « default_provider » (Symfony 8.2) : son PdoAdapter garde, en mode worker, une connexion morte après un redémarrage de la base ; les
+    # compteurs se lisent alors toujours vides et les limites ne refusent plus personne, sans rien au journal.
     # La table cache_items est créée par la migration, jamais à la volée.
-    default_provider: '%env(APP_CACHE_DSN)%'
+    app: cache.adapter.doctrine_dbal

@@ -15,12 +15,6 @@ services:
       - "127.0.0.1:${APP_PORT:-8080}:8080"
     environment:
       DATABASE_URL: "postgresql://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-!ChangeMe!}@database:5432/${POSTGRES_DB:-app}?serverVersion=16&charset=utf8"
-      # .env construit APP_CACHE_DSN avec ces variables, que la Symfony CLI donne sur la machine hôte.
-      PGHOST: database
-      PGPORT: "5432"
-      PGDATABASE: ${POSTGRES_DB:-app}
-      PGUSER: ${POSTGRES_USER:-app}
-      PGPASSWORD: ${POSTGRES_PASSWORD:-!ChangeMe!}
     depends_on:
       database:
         condition: service_healthy

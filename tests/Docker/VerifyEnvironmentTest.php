@@ -9,7 +9,7 @@ use Symfony\Component\Process\Process;
 
 /**
  * docker/verifier-environnement.php : en prod, le conteneur refuse de démarrer avec une variable vide, un secret public ou court, une adresse de
- * base qui ne s'analyse pas ou un cache qui n'est pas PostgreSQL. Aucune valeur secrète n'est écrite dans les messages.
+ * base qui ne s'analyse pas. Aucune valeur secrète n'est écrite dans les messages.
  */
 class VerifyEnvironmentTest extends TestCase
 {
@@ -25,7 +25,6 @@ class VerifyEnvironmentTest extends TestCase
         $process = new Process([\PHP_BINARY, 'docker/verifier-environnement.php'], \dirname(__DIR__, 2), [
             'APP_SECRET' => self::GOOD_SECRET,
             'DATABASE_URL' => 'postgresql://app:mot-de-passe@database:5432/app?serverVersion=16&charset=utf8',
-            'APP_CACHE_DSN' => 'pgsql:host=database;port=5432;dbname=app;user=app;password=mot-de-passe',
             'DEFAULT_URI' => 'http://court.example',
             'SYMFONY_TRUSTED_PROXIES' => false,
             ...$environment,
@@ -50,7 +49,6 @@ class VerifyEnvironmentTest extends TestCase
     {
         yield 'APP_SECRET' => ['APP_SECRET'];
         yield 'DATABASE_URL' => ['DATABASE_URL'];
-        yield 'APP_CACHE_DSN' => ['APP_CACHE_DSN'];
         yield 'DEFAULT_URI' => ['DEFAULT_URI'];
     }
 
@@ -163,11 +161,11 @@ class VerifyEnvironmentTest extends TestCase
 
     public function testEveryProblemGetsItsOwnSentence(): void
     {
-        [$code, $error] = $this->verify(['APP_SECRET' => '', 'DATABASE_URL' => '', 'APP_CACHE_DSN' => 'mysql:host=x', 'DEFAULT_URI' => '']);
+        [$code, $error] = $this->verify(['APP_SECRET' => '', 'DATABASE_URL' => '', 'DEFAULT_URI' => '']);
 
         $this->assertSame(1, $code);
-        $this->assertCount(4, array_filter(explode("\n", $error), static fn (string $line): bool => str_contains($line, ' : ')), $error);
-        foreach (['APP_SECRET', 'DATABASE_URL', 'APP_CACHE_DSN', 'DEFAULT_URI'] as $name) {
+        $this->assertCount(3, array_filter(explode("\n", $error), static fn (string $line): bool => str_contains($line, ' : ')), $error);
+        foreach (['APP_SECRET', 'DATABASE_URL', 'DEFAULT_URI'] as $name) {
             $this->assertStringContainsString($name, $error);
         }
     }
@@ -234,6 +232,7 @@ class VerifyEnvironmentTest extends TestCase
     {
         yield 'mot de passe simple' => ['postgresql://app:simple@database:5432/app?serverVersion=16', 0];
         yield 'caractères encodés' => ['postgresql://app:p%40ss%3Bw%25rd@database:5432/app?serverVersion=16', 0];
+        yield 'point-virgule brut' => ['postgresql://app:mot;passe@database:5432/app?serverVersion=16', 0];
         yield 'sans mot de passe' => ['postgresql://app@database:5432/app', 0];
         yield 'arobase non encodé' => ['postgresql://app:p@ss@database:5432/app', 1];
         yield 'pourcentage non encodé' => ['postgresql://app:p%zzd@database:5432/app', 1];
@@ -258,63 +257,5 @@ class VerifyEnvironmentTest extends TestCase
             $this->assertStringNotContainsString('simple@', $error);
             $this->assertStringNotContainsString('p@ss', $error, 'Le mot de passe n\'est pas répété.');
         }
-    }
-
-    /**
-     * @return iterable<string, array{string, int}>
-     */
-    public static function cacheDsns(): iterable
-    {
-        yield 'pgsql' => ['pgsql:host=database;dbname=app;user=app;password=x', 0];
-        yield 'mysql' => ['mysql:host=database;dbname=app', 1];
-        yield 'adresse de base' => ['postgresql://app:x@database/app', 1];
-        yield 'redis' => ['redis://cache', 1];
-        yield 'majuscules' => ['PGSQL:host=database', 1];
-        yield 'sans mot de passe (PGPASSWORD)' => ['pgsql:host=database;port=5432;dbname=app;user=app', 0];
-        yield 'avec sslmode' => ['pgsql:host=database;port=5432;dbname=app;user=app;sslmode=require', 0];
-        yield 'arobase et pourcentage bruts' => ['pgsql:host=database;dbname=app;user=app;password=p@ss%rd', 0];
-        yield 'mot de passe coupé par un point-virgule' => ['pgsql:host=database;dbname=app;user=app;password=abc;MORCEAUSECRET', 1];
-        yield 'morceau qui ressemble à un paramètre' => ['pgsql:host=database;dbname=app;user=app;password=abc;x=y', 1];
-        yield 'morceau qui redéfinit l\'hôte' => ['pgsql:host=database;dbname=app;user=app;password=abc;host=autre', 1];
-        yield 'morceau qui redéfinit le mot de passe' => ['pgsql:host=database;dbname=app;user=app;password=abc;password=x', 1];
-        yield 'paramètre répété' => ['pgsql:host=database;host=autre;dbname=app', 1];
-        yield 'paramètre inconnu' => ['pgsql:host=database;options=-c search_path=x', 1];
-        yield 'espace dans une valeur' => ['pgsql:host=database;dbname=app;user=app;password=a b', 1];
-        yield 'apostrophe dans une valeur' => ['pgsql:host=database;dbname=app;user=app;password=\'ab\'', 1];
-        yield 'barre oblique inverse' => ['pgsql:host=database;dbname=app;user=app;password=a\\b', 1];
-        yield 'segment vide final' => ['pgsql:host=database;dbname=app;', 1];
-        yield 'rien après pgsql:' => ['pgsql:', 1];
-        yield 'seulement une espace' => ['pgsql: ', 1];
-        yield 'valeur vide' => ['pgsql:host=;dbname=app', 1];
-        yield 'mot de passe suivi de sslmode (le DSN par défaut le contient)' => ['pgsql:host=database;port=5432;dbname=app;user=app;sslmode=prefer;password=abc;sslmode=disable', 1];
-        yield 'valeur qui finit par un saut de ligne' => ["pgsql:host=database;dbname=app;user=app\n", 1];
-        yield 'valeur du milieu qui finit par un saut de ligne' => ["pgsql:host=database\n;dbname=app", 1];
-    }
-
-    #[DataProvider('cacheDsns')]
-    public function testTheCacheMustBePostgres(string $dsn, int $expected): void
-    {
-        [$code, $error] = $this->verify(['APP_CACHE_DSN' => $dsn]);
-
-        $this->assertSame($expected, $code, $error);
-        if (1 === $expected) {
-            $this->assertStringContainsString('APP_CACHE_DSN', $error);
-            $this->assertStringContainsString('pgsql:', $error);
-            $this->assertStringContainsString('PGPASSWORD', $error);
-            if (strlen($dsn) > 8) {
-                $this->assertStringNotContainsString($dsn, $error);
-            }
-            foreach (['MORCEAUSECRET', 'abc', 'p@ss', 'autre'] as $fragment) {
-                $this->assertStringNotContainsString($fragment, $error, 'Aucun morceau de la valeur n\'est cité.');
-            }
-        }
-    }
-
-    public function testThePasswordOfTheCacheIsNeverRepeated(): void
-    {
-        [, $error] = $this->verify(['APP_CACHE_DSN' => 'mysql:host=x;password=tres-secret-0123', 'DATABASE_URL' => 'postgresql://app:p@ss@database/app']);
-
-        $this->assertStringNotContainsString('tres-secret-0123', $error);
-        $this->assertStringNotContainsString('ss@database', $error);
     }
 }

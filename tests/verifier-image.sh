@@ -21,10 +21,10 @@
 #      capacités vides, NoNewPrivs à 1, UID 10001 dans /proc/1/status ; aucune dépréciation (comptées avant la suppression de « app » à l'étape 5,
 #      puis ici) ;
 #   7. le cache compilé ne contient aucune valeur factice de la construction (« construction-nv5 ») ;
-#   8. un mot de passe de base avec « ; » dans les seules variables documentées : refus expliqué, sans aucun morceau du mot de passe dans les
-#      journaux ; avec « @ », « ; » et « % » : refus expliqué si DATABASE_URL n'est pas encodée, démarrage si elle l'est ;
+#   8. un mot de passe de base avec « @ », « ; » et « % » : refus expliqué si DATABASE_URL n'est pas encodée, sans le citer ; démarrage si elle l'est ;
 #   9. base arrêtée, puis vraiment redémarrée (docker compose restart database), toujours en mode worker : « vivant » reste 200,
-#      « prêt » passe à 503, puis 60 redirections à 8 de front sont toutes en 302, sans redémarrer « app ».
+#      « prêt » passe à 503, puis 60 redirections à 8 de front sont toutes en 302, sans redémarrer « app » ; deux autres redémarrages : la
+#      limite de connexion et celle des créations de liens refusent toujours, sur des workers dont la connexion est morte.
 #  10. derrière un proxy (DEFAULT_URI en https) : refus de démarrer sans SYMFONY_TRUSTED_PROXIES (étape 2) ; avec un proxy de confiance, le
 #      cookie de session est Secure et la limite de connexion distingue deux visiteurs (X-Forwarded-For) ; la même requête venue d'une
 #      adresse qui n'est pas de confiance ne choisit pas son adresse IP : les deux visiteurs partagent une seule limite.
@@ -35,7 +35,7 @@
 # un échec ou Ctrl+C, il supprime ses conteneurs, ses volumes et ses réseaux, puis vérifie qu'il n'en reste rien.
 #
 # Variables : VERIF_PROJET (junior-plus-plus-nv5-verif, éventuellement suivi de -[a-z0-9]+ ; par défaut un nom unique), VERIF_ETAPES (les
-# étapes à jouer, au moins une, par exemple « 1 2 » ; toutes par défaut ; les étapes 4 à 11 demandent la 3, les 6 et 11 aussi la 4),
+# étapes à jouer, au moins une, par exemple « 1 2 » ; toutes par défaut ; les étapes 4 à 11 demandent la 3, les 6, 9 et 11 aussi la 4),
 # VERIF_GARDER=1 (ne supprime rien, pour enquêter).
 # Compatible bash 3.2 (macOS) et bash 5. Demande docker compose 2.24 ou plus, curl, awk, od, openssl.
 set -u
@@ -327,6 +327,84 @@ tentative_proxy() {
     --output "$dossier/corps" "$site/connexion" || echec "GET /connexion derrière un proxy : curl a échoué."
 }
 
+# Un essai de connexion avec un mauvais mot de passe, qui peut tourner à côté d'autres : ses fichiers portent son numéro. Résultat dans
+# essai-<n>.resultat : « refus » (limite atteinte), « échec » (identifiants invalides) ou les codes HTTP reçus. essai_connexion <n> <email>
+essai_connexion() {
+  base_essai="$dossier/essai-$1"
+  rm -f "$base_essai".*
+  codes="$(curl --silent --max-time 15 --cookie-jar "$base_essai.jar" --output "$base_essai.page" --write-out '%{http_code}' "$site/connexion")"
+  jeton_essai="$(sed -n 's/.*name="_csrf_token"[^>]*value="\([^"]*\)".*/\1/p' "$base_essai.page" | head -n 1)"
+  codes="$codes $(curl --silent --max-time 15 --cookie "$base_essai.jar" --cookie-jar "$base_essai.jar" --header "Origin: $site" --output /dev/null \
+    --write-out '%{http_code}' --data-urlencode "_username=$2" --data-urlencode "_password=mauvais" --data-urlencode "_csrf_token=$jeton_essai" "$site/connexion")"
+  codes="$codes $(curl --silent --max-time 15 --cookie "$base_essai.jar" --output "$base_essai.page" --write-out '%{http_code}' "$site/connexion")"
+  if grep -q 'Trop de tentatives de connexion échouées' "$base_essai.page"; then
+    codes=refus
+  elif grep -q 'Identifiants invalides' "$base_essai.page"; then
+    codes=échec
+  fi
+  echo "$codes" > "$base_essai.resultat"
+}
+
+# Les mêmes, le numéro en dernier : pour huit_de_front.
+essai_connexion_vers() {
+  essai_connexion "$2" "$1"
+}
+
+essai_connexion_de() {
+  essai_connexion "$2" "$1-$2@example.com"
+}
+
+# Une session du membre et le jeton de son formulaire de lien, prêts pour un seul envoi. ouvrir_session <n>
+ouvrir_session() {
+  base_session="$dossier/session-$1"
+  rm -f "$base_session".*
+  curl --silent --max-time 15 --cookie-jar "$base_session.jar" --output "$base_session.page" "$site/connexion"
+  jeton_session="$(sed -n 's/.*name="_csrf_token"[^>]*value="\([^"]*\)".*/\1/p' "$base_session.page" | head -n 1)"
+  curl --silent --max-time 15 --cookie "$base_session.jar" --cookie-jar "$base_session.jar" --header "Origin: $site" --output /dev/null \
+    --data-urlencode "_username=$email" --data-urlencode "_password=$MEMBER_PASSWORD" --data-urlencode "_csrf_token=$jeton_session" "$site/connexion"
+  curl --silent --max-time 15 --cookie "$base_session.jar" --output "$base_session.page" "$site/liens"
+  sed -n 's/.*name="link\[_token\]"[^>]*value="\([^"]*\)".*/\1/p' "$base_session.page" | head -n 1 > "$base_session.jeton"
+}
+
+# Un envoi du formulaire de lien par la session <n> : le code HTTP va dans creation-<n>. essai_creation <n>
+essai_creation() {
+  curl --silent --max-time 15 --cookie "$dossier/session-$1.jar" --header "Origin: $site" --output /dev/null --write-out '%{http_code}\n' \
+    --data-urlencode "link[target]=https://example.org/apres-la-panne-$1" --data-urlencode "link[_token]=$(cat "$dossier/session-$1.jeton")" \
+    "$site/liens" > "$dossier/creation-$1"
+}
+
+# huit_de_front <nombre> <commande...> : lance « commande <n> » pour n de 1 à nombre, par lots de huit.
+huit_de_front() {
+  nombre="$1"
+  shift
+  lances=""
+  for numero in $(seq 1 "$nombre"); do
+    "$@" "$numero" &
+    lances="$lances $!"
+    if [ $((numero % 8)) -eq 0 ] || [ "$numero" -eq "$nombre" ]; then
+      # shellcheck disable=SC2086
+      wait $lances
+      lances=""
+    fi
+  done
+}
+
+# Chaque worker ouvre sa connexion à la base (240 redirections), puis la base redémarre : toutes ces connexions sont mortes, et aucune requête
+# n'est encore passée. couper_les_connexions <code d'un lien>
+couper_les_connexions() {
+  seq 1 240 | xargs -P 8 -I{} curl --silent --max-time 15 --output /dev/null "$site/$1"
+  ouvertes="$(sql "SELECT count(*) FROM pg_stat_activity WHERE datname = 'app' AND usename = 'app' AND pid <> pg_backend_pid()")"
+  [ "$ouvertes" -ge 8 ] || echec "les workers n'ont pas ouvert assez de connexions à la base" "connexions : $ouvertes"
+  dc restart database > "$dossier/restart" 2>&1 || { cat "$dossier/restart" >&2; echec "docker compose restart database a échoué."; }
+  depart=$SECONDS
+  until dc exec -T database pg_isready -U app -d app > /dev/null 2>&1; do
+    [ $((SECONDS - depart)) -lt 60 ] || echec "la base n'a pas repris en 60 secondes."
+    sleep 0.5
+  done
+  verifier "base redémarrée sous des workers vivants ($ouvertes connexions ouvertes avant) : connexions rouvertes avant l'essai" 0 \
+    "$(sql "SELECT count(*) FROM pg_stat_activity WHERE datname = 'app' AND usename = 'app' AND pid <> pg_backend_pid()")"
+}
+
 # Les dépréciations dans les journaux de « app » et de « migrate » : 0 attendu. Le contrôle : les journaux existent (ils ne sont pas vides),
 # sans quoi un compte à zéro ne prouverait rien. compter_depreciations <description>
 compter_depreciations() {
@@ -351,7 +429,7 @@ APP_SECRET="$(aleatoire 32)"
 POSTGRES_PASSWORD="$(aleatoire 12)"
 MEMBER_PASSWORD="$(aleatoire 12)"
 export IMAGE="$image" APP_SECRET POSTGRES_PASSWORD APP_PORT
-unset PGPASSWORD PROD_DATABASE_URL PROD_APP_CACHE_DSN SITE_URL FRANKENPHP_CONFIG SYMFONY_TRUSTED_PROXIES
+unset PROD_DATABASE_URL SITE_URL FRANKENPHP_CONFIG SYMFONY_TRUSTED_PROXIES
 site="http://127.0.0.1:$APP_PORT"
 # Les variables de Compose sont posées : le nettoyage peut décrire le projet. Dès ici, même une interruption pendant les étapes 1 et 2
 # (docker run) passe par lui.
@@ -401,25 +479,25 @@ fi
 if etape_jouee 2; then
   echo "== 2. Refus de démarrer avec un secret absent ou public =="
   debut=$SECONDS
-  run_image -e "DATABASE_URL=postgresql://app:motdepasse@database:5432/app" -e "APP_CACHE_DSN=pgsql:host=database;dbname=app" \
+  run_image -e "DATABASE_URL=postgresql://app:motdepasse@database:5432/app" \
     -e "DEFAULT_URI=http://127.0.0.1:8080" "$image" php -v
   verifier "sans APP_SECRET : code de sortie" 1 "$code_run"
   verifier_contient "sans APP_SECRET : message" "APP_SECRET" "$sortie"
   run_image -e "APP_SECRET=$valeur_du_depot" -e "DATABASE_URL=postgresql://app:motdepasse@database:5432/app" \
-    -e "APP_CACHE_DSN=pgsql:host=database;dbname=app" -e "DEFAULT_URI=http://127.0.0.1:8080" "$image" php -v
+    -e "DEFAULT_URI=http://127.0.0.1:8080" "$image" php -v
   verifier "avec la valeur du dépôt : code de sortie" 1 "$code_run"
   verifier_contient "avec la valeur du dépôt : message" "dépôt" "$sortie"
   verifier_sans "avec la valeur du dépôt : la valeur n'est pas répétée" "$valeur_du_depot" "$sortie"
   run_image -e "APP_SECRET=$APP_SECRET" -e "DATABASE_URL=postgresql://app:motdepasse@database:5432/app" \
-    -e "APP_CACHE_DSN=pgsql:host=database;dbname=app" -e "DEFAULT_URI=https://court.example" "$image" php -v
+    -e "DEFAULT_URI=https://court.example" "$image" php -v
   verifier "DEFAULT_URI en https sans SYMFONY_TRUSTED_PROXIES : code de sortie" 1 "$code_run"
   verifier_contient "DEFAULT_URI en https sans proxy déclaré : message" "adresse ou le sous-réseau exact du proxy" "$sortie"
   run_image -e "APP_SECRET=$APP_SECRET" -e "DATABASE_URL=postgresql://app:motdepasse@database:5432/app" -e "SYMFONY_TRUSTED_PROXIES=10.0.0.0/8" \
-    -e "APP_CACHE_DSN=pgsql:host=database;dbname=app" -e "DEFAULT_URI=https://court.example" "$image" php -r 'echo "ok";'
+    -e "DEFAULT_URI=https://court.example" "$image" php -r 'echo "ok";'
   verifier "DEFAULT_URI en https avec un proxy déclaré : démarre" "ok" "$sortie"
   # Le contrôle : avec une bonne valeur, la même commande démarre (le refus venait donc bien du secret).
   run_image -e "APP_SECRET=$APP_SECRET" -e "DATABASE_URL=postgresql://app:motdepasse@database:5432/app" \
-    -e "APP_CACHE_DSN=pgsql:host=database;dbname=app" -e "DEFAULT_URI=http://127.0.0.1:8080" "$image" php -r 'echo "php lancé par l entrée";'
+    -e "DEFAULT_URI=http://127.0.0.1:8080" "$image" php -r 'echo "php lancé par l entrée";'
   verifier "avec une bonne valeur : la commande donnée à l'entrée est lancée" "php lancé par l entrée" "$sortie"
   fin_phase "2 refus du secret" "$debut"
 fi
@@ -613,25 +691,7 @@ if etape_jouee 8; then
   debut=$SECONDS
   demarre=oui
   suffixe="$(aleatoire 6)"
-  # a. Un « ; » dans POSTGRES_PASSWORD, avec les seules variables documentées de compose.prod.yaml : le DSN du cache par défaut contient
-  #    password=<le mot de passe>, et PDO coupe un DSN à chaque « ; ». Le conteneur doit refuser de démarrer, dire quoi faire (PGPASSWORD),
-  #    et ne laisser aucun morceau du mot de passe dans aucun journal. Sans ce refus : la migration passe, /sante/pret répond 200, la connexion
-  #    donne une erreur 500, et un morceau du mot de passe est dans le journal.
-  mdp="abc;MORCEAUSECRET$suffixe"
-  mdp_env=()
-  # Le refus donne un code non nul : seul le dépassement de la borne (124) est une erreur du script.
-  borne 240 dc_mdp up -d > "$dossier/up8a" 2>&1
-  apres_borne $? "docker compose up (mot de passe avec « ; »)" 240
-  sleep 3
-  sortie="$(dc_mdp logs --no-color 2>&1)"
-  verifier_contient "POSTGRES_PASSWORD avec « ; » : le message dit quoi faire" "PGPASSWORD" "$sortie"
-  verifier_contient "POSTGRES_PASSWORD avec « ; » : le démarrage est refusé" "Démarrage refusé" "$sortie"
-  verifier "POSTGRES_PASSWORD avec « ; » : « migrate » s'est arrêté en erreur" 1 "$(docker inspect -f '{{.State.ExitCode}}' "$(dc_mdp ps -a -q migrate)")"
-  verifier "POSTGRES_PASSWORD avec « ; » : « app » n'a pas démarré" "" "$(dc_mdp ps -q app | while read -r conteneur; do docker inspect -f '{{.State.Status}}' "$conteneur"; done | grep -v -e created -e exited)"
-  verifier_sans "POSTGRES_PASSWORD avec « ; » : aucun morceau du mot de passe dans les journaux (MORCEAUSECRET)" "MORCEAUSECRET" "$sortie"
-  verifier_sans "POSTGRES_PASSWORD avec « ; » : aucun morceau du mot de passe dans la sortie de « docker compose up »" "MORCEAUSECRET" "$(cat "$dossier/up8a")"
-  dc_mdp down -v --remove-orphans > /dev/null 2>&1
-  # b. Un mot de passe avec @ ; % et ses adresses données une à une.
+  # Un mot de passe avec @ ; % et l'adresse de la base donnée à part.
   mdp="p@ss;w%rd-$suffixe"
   mdp_url="p%40ss%3Bw%25rd-$suffixe"
   # Sans encodage : le conteneur refuse de démarrer et dit quoi faire.
@@ -641,12 +701,11 @@ if etape_jouee 8; then
   verifier "DATABASE_URL non encodée : code de sortie de « migrate »" 1 "$code_run"
   verifier_contient "DATABASE_URL non encodée : le message dit quoi faire" "Un caractère spécial du mot de passe doit être encodé, par exemple %40 pour @." "$sortie"
   verifier_sans "DATABASE_URL non encodée : le mot de passe n'est pas répété" "$mdp" "$sortie"
-  # Encodée dans l'adresse de la base ; le DSN du cache n'a pas de password=…, car « ; » ne s'y écrit pas : PGPASSWORD le donne.
-  # Son propre port (le projet principal garde le sien), et « site » le désigne le temps de l'étape.
+  # Encodé. Son propre port (le projet principal garde le sien), et « site » le désigne le temps de l'étape.
   port_mdp="$(port_libre)" || echec "aucun port libre entre 18000 et 18999."
   site_principal="$site"
   site="http://127.0.0.1:$port_mdp"
-  mdp_env=("APP_PORT=$port_mdp" "PROD_DATABASE_URL=postgresql://app:$mdp_url@database:5432/app?serverVersion=16&charset=utf8" "PROD_APP_CACHE_DSN=pgsql:host=database;port=5432;dbname=app;user=app" "PGPASSWORD=$mdp")
+  mdp_env=("APP_PORT=$port_mdp" "PROD_DATABASE_URL=postgresql://app:$mdp_url@database:5432/app?serverVersion=16&charset=utf8")
   borne 240 dc_mdp up -d > "$dossier/up" 2>&1 || { code_borne=$?; sed "s/$mdp//g" "$dossier/up" >&2; apres_borne "$code_borne" "docker compose up (mot de passe spécial)" 240; echec "le projet au mot de passe spécial n'a pas démarré (code $code_borne)."; }
   attendre_sain dc_mdp app 120
   echo "OK : app démarre avec un mot de passe de base contenant @ ; %"
@@ -662,7 +721,7 @@ if etape_jouee 8; then
   verifier "la session est une ligne de la table sessions" 1 "$(dc_mdp exec -T database psql -U app -d app -qtA -c 'SELECT count(*) FROM sessions')"
   connecter "$dossier/anonyme8" nobody@example.com "mauvais"
   verifier_sans "(avant le contrôle suivant) pas de refus de limite après un seul échec" "Trop de tentatives" "$(cat "$dossier/corps")"
-  verifier "le compteur de limite est écrit dans cache_items (APP_CACHE_DSN avec PGPASSWORD)" "1" \
+  verifier "le compteur de limite est écrit dans cache_items" "1" \
     "$(dc_mdp exec -T database psql -U app -d app -qtA -c 'SELECT CASE WHEN count(*) > 0 THEN 1 ELSE 0 END FROM cache_items')"
   site="$site_principal"
   fin_phase "8 mot de passe spécial" "$debut"
@@ -729,6 +788,50 @@ if etape_jouee 9; then
   verifier "tous les clics sont comptés (240 + 240 + 60, sauf la panne)" 540 "$(sql "SELECT COALESCE(sum(clicks), 0) FROM daily_click d JOIN link l ON l.id = d.link_id WHERE l.code = '$code9'")"
   get "$dossier/jar9" /sante/pret
   verifier "après le redémarrage : /sante/pret" 200 "$statut"
+
+  # -- Les limites après un redémarrage de la base, sur des workers vivants : elles refusent toujours. Un cache qui garderait sa connexion morte
+  # lirait « aucun essai » sans rien dire. Limite de connexion d'abord : cinq échecs par email. Les compteurs partent de zéro.
+  [ -n "${email:-}" ] || echec "l'étape 9 demande l'étape 4 (le membre de l'étape 4 crée des liens)."
+  sql "DELETE FROM cache_items" > /dev/null
+  huit_de_front 8 essai_connexion_de autre9 # Un essai par worker, pour d'autres emails : le cache de chacun a servi avant la panne.
+  sql "DELETE FROM cache_items" > /dev/null
+  for essai in 1 2 3 4 5; do
+    essai_connexion "$essai" panne9@example.com
+    verifier "avant la panne : échec $essai" "échec" "$(cat "$dossier/essai-$essai.resultat")"
+  done
+  essai_connexion 6 panne9@example.com
+  verifier "avant la panne : sixième essai" "refus" "$(cat "$dossier/essai-6.resultat")"
+  couper_les_connexions "$code9"
+  # Seize essais et pas plus : avec les six d'avant, on reste sous la limite par adresse IP (25), qui refuserait aussi et cacherait un défaut.
+  huit_de_front 16 essai_connexion_vers panne9@example.com
+  verifier "après la panne : essais refusés sur 16, à 8 de front" "16 refus" "$(cat "$dossier"/essai-*.resultat | sort | uniq -c | sed 's/^ *//')"
+
+  # La limite de création : vingt liens par heure et par membre.
+  sql "DELETE FROM cache_items" > /dev/null
+  connecter "$dossier/jar9l" "$email" "$MEMBER_PASSWORD"
+  verifier "création de liens : connexion du membre" 302 "$statut"
+  get "$dossier/jar9l" /liens
+  jeton9="$(champ 'link[_token]')"
+  for essai in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    post "$dossier/jar9l" /liens "link[target]=https://example.org/limite-$essai" "link[_token]=$jeton9"
+    [ "$statut" = 302 ] || echec "création du lien $essai sur 20" "attendu : 302" "reçu    : $statut"
+  done
+  post "$dossier/jar9l" /liens "link[target]=https://example.org/limite-21" "link[_token]=$jeton9"
+  verifier "avant la panne : la vingt et unième création est refusée" 429 "$statut"
+  # Seize sessions, une par envoi : la première requête d'un worker à la connexion morte donne une erreur 500 et déconnecte le membre (il est relu
+  # de la base), donc une seule session ne montrerait plus rien ensuite.
+  huit_de_front 16 ouvrir_session
+  verifier "seize sessions du membre, avec leur jeton de formulaire" 16 "$(cat "$dossier"/session-*.jeton | grep -c .)"
+  liens_avant="$(sql "SELECT count(*) FROM link")"
+  couper_les_connexions "$code9"
+  huit_de_front 16 essai_creation
+  verifier "après la panne : liens créés par 16 envois, à 8 de front" 0 "$(($(sql "SELECT count(*) FROM link") - liens_avant))"
+  verifier "après la panne : réponses autres que 429 (refus) et 500 (connexion morte)" "" "$(cat "$dossier"/creation-* | grep -v -e '^429$' -e '^500$')"
+  # Le contrôle : des workers avaient bien une connexion morte, et la limite a bien été consultée.
+  for code in 429 500; do
+    [ "$(cat "$dossier"/creation-* | grep -c "^$code$")" -ge 1 ] || echec "aucune réponse $code après la panne : l'essai ne prouverait rien." "$(cat "$dossier"/creation-* | sort | uniq -c)"
+  done
+  echo "OK : après la panne, $(cat "$dossier"/creation-* | grep -c '^429$') refus (429) et $(cat "$dossier"/creation-* | grep -c '^500$') erreurs de connexion morte (500)"
   fin_phase "9 base arrêtée et redémarrée" "$debut"
 fi
 

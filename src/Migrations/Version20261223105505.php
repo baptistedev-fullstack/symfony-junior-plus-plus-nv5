@@ -23,8 +23,8 @@ final class Version20261223105505 extends AbstractMigration
         $this->addSql('CREATE UNIQUE INDEX UNIQ_IDENTIFIER_EMAIL ON member (email)');
         $this->addSql('CREATE TABLE sessions (sess_id VARCHAR(128) NOT NULL, sess_data BYTEA NOT NULL, sess_lifetime INT NOT NULL, sess_time INT NOT NULL, PRIMARY KEY (sess_id))');
         $this->addSql('CREATE INDEX sess_lifetime_idx ON sessions (sess_lifetime)');
-        // La table du cache applicatif (PdoAdapter, cache.default_provider), telle que Symfony la crée : aucune entité ne la décrit,
-        // d'où le schema_filter de doctrine.yaml. Créée ici, jamais à la volée par le premier accès.
+        // La table du cache applicatif (config/packages/cache.yaml), telle que Symfony la crée. Créée ici, jamais à la volée par le
+        // premier accès.
         $this->addSql('CREATE TABLE cache_items (item_id VARCHAR(255) NOT NULL, item_data BYTEA NOT NULL, item_lifetime INTEGER, item_time INTEGER NOT NULL, PRIMARY KEY (item_id))');
         $this->addSql('ALTER TABLE link ADD CONSTRAINT FK_36AC99F17E3C61F9 FOREIGN KEY (owner_id) REFERENCES member (id) NOT DEFERRABLE');
     }

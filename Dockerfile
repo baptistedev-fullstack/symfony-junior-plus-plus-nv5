@@ -71,7 +71,6 @@ RUN touch .env \
 RUN set -e; \
     export APP_SECRET=secret-construction-nv5-0123456789 \
         DATABASE_URL='postgresql://construction-nv5:construction-nv5@construction-nv5.invalid:5432/construction-nv5?serverVersion=16&charset=utf8' \
-        APP_CACHE_DSN='pgsql:host=construction-nv5.invalid;port=5432;dbname=construction-nv5;user=construction-nv5;password=construction-nv5' \
         DEFAULT_URI=http://construction-nv5.invalid; \
     php bin/console importmap:install; \
     php bin/console asset-map:compile; \

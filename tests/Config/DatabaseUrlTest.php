@@ -39,4 +39,13 @@ class DatabaseUrlTest extends KernelTestCase
         $this->assertSame('app', $params['user']);
         $this->assertSame('app_test', $params['dbname'], 'La base de test garde son suffixe.');
     }
+
+    public function testASemicolonNeedsNoEncoding(): void
+    {
+        $_SERVER['DATABASE_URL'] = $_ENV['DATABASE_URL'] = 'postgresql://app:mot;passe@127.0.0.1:5499/app?serverVersion=16&charset=utf8';
+
+        self::bootKernel();
+
+        $this->assertSame('mot;passe', self::getContainer()->get(Connection::class)->getParams()['password']);
+    }
 }

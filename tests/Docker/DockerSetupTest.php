@@ -248,16 +248,6 @@ class DockerSetupTest extends TestCase
         $this->assertSame(['-h', '127.0.0.1'], \array_slice($test, (int) \array_search('-h', $test, true), 2));
     }
 
-    public function testTheDefaultCacheDsnNamesEverySettingTheCheckerAllows(): void
-    {
-        // Le DSN par défaut les contient tous : un « ;nom= » ajouté par un mot de passe est donc toujours vu comme un doublon.
-        $dsn = $this->yaml('compose.prod.yaml')['x-environnement']['APP_CACHE_DSN'];
-
-        foreach (['host', 'port', 'dbname', 'user', 'sslmode', 'password'] as $name) {
-            $this->assertStringContainsString(';'.$name.'=', ';'.substr($dsn, \strlen('${PROD_APP_CACHE_DSN:-pgsql:')), $name);
-        }
-    }
-
     public function testTheSiteAndTheDatabaseComeBackAfterAStopButTheMigrationRunsOnce(): void
     {
         $services = $this->yaml('compose.prod.yaml')['services'];

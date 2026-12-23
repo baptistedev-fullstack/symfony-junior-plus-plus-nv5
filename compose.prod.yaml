@@ -5,9 +5,8 @@
 # Variables, à passer par l'environnement (un fichier .env hors du dépôt, par exemple) :
 #   APP_SECRET         obligatoire : au moins 32 octets tirés au hasard (openssl rand -hex 32) ;
 #   POSTGRES_PASSWORD  obligatoire : le mot de passe de la base. Mettez-y des lettres et des chiffres (openssl rand -hex 24) : il est
-#                      repris tel quel dans l'adresse de la base et dans le DSN du cache. Avec un caractère spécial (@ ; % / ? #),
-#                      donnez aussi PROD_DATABASE_URL (caractères encodés : %40 pour @) et PROD_APP_CACHE_DSN. Un « ; » ne peut pas
-#                      s'écrire dans un DSN PDO : PROD_APP_CACHE_DSN n'a alors pas de password=…, et PGPASSWORD donne le mot de passe ;
+#                      repris tel quel dans l'adresse de la base. Avec un caractère spécial (@ % / ? #), donnez aussi PROD_DATABASE_URL, où il est
+#                      encodé (%40 pour @) ;
 #   IMAGE              l'image à lancer (par défaut, la dernière publiée) ;
 #   APP_PORT           le port du site sur 127.0.0.1 (8080 par défaut) ;
 #   SITE_URL           l'adresse publique du site, sans barre finale (http://127.0.0.1:8080 par défaut) ;
@@ -16,18 +15,16 @@
 #                      de tentatives de connexion par adresse IP devient commune à tous, et le cookie de session est posé sans « Secure ».
 #                      Donnez l'adresse ou le sous-réseau exact du proxy, JAMAIS une valeur large comme 0.0.0.0/0 (n'importe qui pourrait alors
 #                      choisir son adresse IP par X-Forwarded-For). Le proxy doit REMPLACER les en-têtes X-Forwarded-* reçus du visiteur ;
-#   PGPASSWORD, FRANKENPHP_CONFIG : facultatives (FRANKENPHP_CONFIG vaut « worker ./public/index.php » si elle est absente).
-# Les variables DATABASE_URL, APP_CACHE_DSN et DEFAULT_URI de l'image ne portent pas ce nom ici (PROD_… et SITE_URL) : Compose lit le
+#   FRANKENPHP_CONFIG  facultative : « worker ./public/index.php » si elle est absente.
+# Les variables DATABASE_URL et DEFAULT_URI de l'image ne portent pas ce nom ici (PROD_… et SITE_URL) : Compose lit le
 # fichier .env du dépôt, qui contient celles du développement, et les aurait prises pour des valeurs de production.
 name: junior-plus-plus-nv5-prod
 
 x-environnement: &environnement
   APP_SECRET: "${APP_SECRET:?APP_SECRET est obligatoire : au moins 32 octets tirés au hasard, par exemple openssl rand -hex 32}"
   DATABASE_URL: "${PROD_DATABASE_URL:-postgresql://app:${POSTGRES_PASSWORD}@database:5432/app?serverVersion=16&charset=utf8}"
-  APP_CACHE_DSN: "${PROD_APP_CACHE_DSN:-pgsql:host=database;port=5432;dbname=app;user=app;sslmode=prefer;password=${POSTGRES_PASSWORD}}"
   DEFAULT_URI: "${SITE_URL:-http://127.0.0.1:${APP_PORT:-8080}}"
   # Sans valeur : absente du conteneur tant qu'elle n'est pas définie dans l'environnement de la machine.
-  PGPASSWORD:
   SYMFONY_TRUSTED_PROXIES:
   # « - » et non « :- » : une valeur vide (le mode classique de FrankenPHP) est gardée. Même défaut que le Dockerfile.
   FRANKENPHP_CONFIG: "${FRANKENPHP_CONFIG-worker ./public/index.php}"
