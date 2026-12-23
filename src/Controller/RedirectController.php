@@ -36,7 +36,9 @@ final class RedirectController
                 $this->counter->record($link->id);
             } catch (\Throwable $exception) {
                 // Un clic perdu ne doit pas empêcher la redirection. Le code du lien suffit à retrouver le lien ; jamais sa destination.
-                $this->logger->error('Clic non compté pour le lien {code} : {exception}', ['code' => $code, 'exception' => $exception::class]);
+                // Le message de l'exception peut y figurer : record() ne reçoit qu'un identifiant et ne connaît que lui et le jour, donc
+                // ni l'adresse de destination ni rien qui la contienne ne peut s'y trouver (ClickCounterTest le vérifie sur une vraie erreur).
+                $this->logger->error('Clic non compté pour le lien {code} : {exception}', ['code' => $code, 'exception' => $exception::class, 'message' => $exception->getMessage()]);
             }
         }
 

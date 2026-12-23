@@ -45,15 +45,19 @@ final class SafeTargetValidator extends ConstraintValidator
             return;
         }
 
-        // L'adresse enregistrée est la forme normalisée (TargetNormalizer) : c'est elle qui doit tenir dans la colonne et dans un en-tête.
+        // L'adresse enregistrée, et suivie par le navigateur, est la forme normalisée (TargetNormalizer) : les mêmes règles s'appliquent à
+        // elle. Une forme non ASCII ne doit contourner aucune règle : « court.test。 » (point idéographique) devient « court.test. »,
+        // « ＠ » ou « ： » pleine largeur deviennent « @ » ou « : », etc.
         $normalized = TargetNormalizer::normalize($value);
-        if (null === $normalized || \strlen($normalized) > SafeTarget::MAX_LENGTH) {
+        $normalizedHost = null === $normalized ? null : $this->hostOf($normalized);
+        if (null === $normalizedHost) {
             $this->context->buildViolation($constraint->invalidMessage)->addViolation();
 
             return;
         }
 
-        if ($host === $this->hostOf($this->siteUri)) {
+        $siteHost = $this->hostOf($this->siteUri);
+        if ($host === $siteHost || $normalizedHost === $siteHost) {
             $this->context->buildViolation($constraint->selfMessage)->addViolation();
         }
     }

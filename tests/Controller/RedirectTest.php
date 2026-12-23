@@ -5,6 +5,7 @@ namespace App\Tests\Controller;
 use App\Entity\Link;
 use App\Link\ClickCounter;
 use App\Link\CodeGenerator;
+use App\Link\LinkResolver;
 use App\Tests\Support\LinkWebTestCase;
 use Monolog\Handler\TestHandler;
 use Monolog\Level;
@@ -107,8 +108,27 @@ class RedirectTest extends LinkWebTestCase
         $this->assertSame(Level::Error, $errors[0]->level);
         $written = json_encode([$errors[0]->message, $errors[0]->context, $errors[0]->extra], \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES | \JSON_THROW_ON_ERROR);
         $this->assertStringContainsString($code, $written, 'Le code du lien est au journal.');
+        $this->assertStringContainsString('La base ne répond plus.', $written, 'Le message de l\'exception est au journal : un bogue se diagnostique.');
         $this->assertStringNotContainsString('destination-secrete', $written, 'Pas l\'adresse de destination.');
         $this->assertStringNotContainsString('example.org', $written);
+    }
+
+    public function testAFailingResolverGivesTheGenericErrorPageWithoutCookie(): void
+    {
+        $failing = $this->createStub(LinkResolver::class);
+        $failing->method('resolve')->willThrowException(new \RuntimeException('SQLSTATE[08006] host=base.interne password=secret'));
+        static::getContainer()->set(LinkResolver::class, $failing);
+
+        $this->client->request('GET', '/aBcDeFg');
+
+        $this->assertResponseStatusCodeSame(500);
+        $content = (string) $this->client->getResponse()->getContent();
+        $this->assertStringContainsString('Une erreur est survenue.', $content);
+        $this->assertStringNotContainsString('SQLSTATE', $content);
+        $this->assertStringNotContainsString('base.interne', $content);
+        $this->assertStringNotContainsString('RuntimeException', $content);
+        $this->assertFalse($this->client->getResponse()->headers->has('Set-Cookie'), 'Aucun cookie, même sur la page d\'erreur.');
+        $this->assertSame([], $this->client->getResponse()->headers->getCookies());
     }
 
     public function testTheRedirectRouteUsesTheCodePattern(): void

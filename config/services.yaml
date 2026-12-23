@@ -70,3 +70,6 @@ when@test:
         App\Link\ClickCounter:
             autowire: true
             public: true
+        App\Link\LinkResolver:
+            autowire: true
+            public: true

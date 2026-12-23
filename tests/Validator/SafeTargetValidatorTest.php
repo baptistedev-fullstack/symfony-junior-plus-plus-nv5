@@ -103,6 +103,31 @@ class SafeTargetValidatorTest extends ConstraintValidatorTestCase
         yield 'le site, schéma http' => ['http://court.test/', self::SELF];
         yield 'le site, schéma en majuscules' => ['HTTP://Court.Test/', self::SELF];
         yield 'le site, avec un point final' => ['https://court.test./abc2345', self::SELF];
+        // Les formes non ASCII qui, converties par l'IDNA, deviennent l'hôte du site ou une adresse refusée : les règles valent aussi pour
+        // la forme normalisée, celle qui est enregistrée et suivie par le navigateur.
+        yield 'le site, point final idéographique U+3002' => ['https://court.test。/x', self::SELF];
+        yield 'le site en majuscules, point final U+3002' => ['https://COURT.test。/x', self::SELF];
+        yield 'plusieurs points finaux U+3002 (refusé : hôte invalide)' => ['https://court.test。。/x', self::INVALID];
+        yield 'le site, point final U+3002 et port' => ['https://court.test。:8443/x', self::SELF];
+        yield 'le site, point U+FF0E au milieu' => ['https://court．test/x', self::SELF];
+        yield 'le site, point U+FF61 au milieu' => ['https://court｡test/x', self::SELF];
+        yield 'le site, point final U+FF0E' => ['https://court.test．/x', self::SELF];
+        yield 'le site, point final U+FF61' => ['https://court.test｡/x', self::SELF];
+        yield 'le site en pleine largeur' => ['https://ｃｏｕｒｔ．ｔｅｓｔ/x', self::SELF];
+        yield 'le site, lettres pleine largeur et point final U+3002' => ['https://ＣＯＵＲＴ.ｔｅｓｔ。/x', self::SELF];
+        yield 'arobase pleine largeur U+FF20 dans l\'autorité' => ['https://banque.fr＠pirate.example/', self::INVALID];
+        yield 'arobase pleine largeur et hôte du site' => ['https://pirate.example＠court.test/', self::INVALID];
+        yield 'deux-points pleine largeur U+FF1A dans l\'autorité' => ['https://court.test：8443/x', self::INVALID];
+        yield 'deux-points pleine largeur et identifiant' => ['https://membre：secret＠example.com/', self::INVALID];
+        yield 'barre pleine largeur U+FF0F dans l\'autorité' => ['https://pirate.example／@court.test/', self::INVALID];
+        yield 'barre pleine largeur après l\'hôte' => ['https://court.test／x', self::INVALID];
+        yield 'point d\'interrogation pleine largeur' => ['https://court.test？x', self::INVALID];
+        yield 'dièse pleine largeur' => ['https://court.test＃x', self::INVALID];
+        yield 'antislash pleine largeur U+FF3C' => ['https://court.test＼@pirate.example/', self::INVALID];
+        yield 'pourcentage pleine largeur dans l\'hôte' => ['https://court.test％40pirate.example/', self::INVALID];
+        yield 'espace idéographique dans l\'hôte' => ["https://court.test\u{3000}/", self::INVALID];
+        yield 'espace de largeur nulle dans l\'hôte' => ["https://court\u{200B}.test/", self::INVALID];
+        yield 'trait d\'union conditionnel (caractère de mise en forme, refusé)' => ["https://cou\u{00AD}rt.test/", self::INVALID];
         yield 'le site, avec un port' => ['https://court.test:8443/abc2345', self::SELF];
     }
 
