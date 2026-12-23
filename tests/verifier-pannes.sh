@@ -296,15 +296,14 @@ GRAFANA_PORT="$APP_PORT"
 while [ "$GRAFANA_PORT" = "$APP_PORT" ]; do
   GRAFANA_PORT="$(port_libre)" || echec "aucun port libre entre 18000 et 18999."
 done
-SYSLOG_PORT="$(port_udp_libre)" || echec "aucun port UDP libre entre 18000 et 18999."
 APP_SECRET="$(aleatoire 32)"
 POSTGRES_PASSWORD="$(aleatoire 12)"
 MEMBER_PASSWORD="$(aleatoire 12)"
 FRANKENPHP_CONFIG="worker ./public/index.php $workers"
 # Le proxy de confiance fait de l'adresse envoyée dans X-Forwarded-For celle du visiteur, pour Symfony aussi : le cas le plus exposé.
 SYMFONY_TRUSTED_PROXIES=private_ranges
-export IMAGE="$image" APP_PORT GRAFANA_PORT SYSLOG_PORT APP_SECRET POSTGRES_PASSWORD FRANKENPHP_CONFIG SYMFONY_TRUSTED_PROXIES
-unset PROD_DATABASE_URL SITE_URL
+export IMAGE="$image" APP_PORT GRAFANA_PORT APP_SECRET POSTGRES_PASSWORD FRANKENPHP_CONFIG SYMFONY_TRUSTED_PROXIES
+unset PROD_DATABASE_URL SITE_URL SYSLOG_SUBNET_PREFIX
 site="http://127.0.0.1:$APP_PORT"
 grafana="http://127.0.0.1:$GRAFANA_PORT"
 debut_essai="$(date +%s)"
@@ -327,7 +326,7 @@ fichier_traces="$dossier/identifiants"
 : > "$fichier_traces"
 
 demarre=oui
-borne 300 dc up -d --wait > "$dossier/up" 2>&1 || { code_borne=$?; tail -n 20 "$dossier/up" >&2; apres_borne "$code_borne" "docker compose up" 300; echec "docker compose up a échoué (code $code_borne)."; }
+monter_pile
 echo "OK : le site et les six outils sont sains (en $((SECONDS - debut)) s)"
 sortie="$(dc exec -T -e "MEMBER_PASSWORD=$MEMBER_PASSWORD" app php bin/console app:member:create "$email" Pannes --no-interaction 2>&1)" \
   || echec "app:member:create a échoué" "$sortie"
@@ -495,25 +494,7 @@ if etape_jouee 6; then
   dc start alloy > /dev/null 2>&1 || echec "docker compose start alloy a échoué."
   # Chaque worker attend 30 secondes avant de renvoyer ses traces. Il faut l'attendre : pendant cette pause, Alloy figé ne coûterait rien.
   attendre "les traces revenues après l'arrêt d'Alloy" traces_revenues
-  # Les journaux aussi. Docker les envoie en UDP depuis un même port, sans pause (le contrôle de santé suffit). Docker Desktop garde parfois
-  # pour ce port une route qui ne mène plus à Alloy, apprise pendant l'arrêt : les journaux ne reviennent alors qu'en recréant le site.
-  # Ce défaut n'est admis que là, et le remède est vérifié. « docker compose logs » n'est pas touché.
-  delai=60
-  bureau="$(docker info --format '{{.OperatingSystem}}')"
-  [ "$bureau" != "Docker Desktop" ] || delai=15
-  fin=$((SECONDS + delai))
-  until journal_revenu; do
-    if [ "$SECONDS" -ge "$fin" ]; then
-      [ "$bureau" = "Docker Desktop" ] || echec "après $delai secondes, il manque : les journaux dans Loki après le retour d'Alloy"
-      echo "LIMITE CONNUE (Docker Desktop) : les journaux ne reviennent pas après l'arrêt d'Alloy ; le site est recréé, c'est le remède."
-      borne 120 dc up -d --wait --force-recreate app > "$dossier/up" 2>&1 || { cat "$dossier/up" >&2; echec "le site n'a pas pu être recréé."; }
-      demarrage="$(demarrage_du_site)"
-      attendre "les journaux dans Loki, une fois le site recréé" journal_revenu
-      break
-    fi
-    sleep 1
-  done
-  echo "OK : les journaux arrivent de nouveau dans Loki"
+  attendre "les journaux revenus dans Loki après l'arrêt d'Alloy" journal_revenu
   dc pause alloy > /dev/null 2>&1 || echec "docker compose pause alloy a échoué."
   redirections_rapides "Alloy figé" dc logs --no-color --no-log-prefix app
   dc unpause alloy > /dev/null 2>&1 || echec "docker compose unpause alloy a échoué."

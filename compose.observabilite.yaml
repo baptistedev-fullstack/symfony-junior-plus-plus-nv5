@@ -4,7 +4,8 @@
 #
 # Deux variables, en plus de celles de compose.prod.yaml :
 #   GRAFANA_PORT  le port de Grafana sur 127.0.0.1 (3000 par défaut) ;
-#   SYSLOG_PORT   le port UDP de 127.0.0.1 par lequel Docker envoie le journal du site à Alloy (11514 par défaut).
+#   SYSLOG_SUBNET_PREFIX  les trois premiers nombres du petit réseau où Alloy reçoit les journaux (10.213.87 par défaut, donc 10.213.87.0/29). À
+#                 changer si ces adresses servent déjà : Docker refuse alors de créer le réseau (« Pool overlaps with other one »).
 #
 # Le site ne dépend d'aucun de ces services : il démarre et répond sans eux. Aucun ne reçoit le socket de Docker, qui donnerait accès à
 # toute la machine. Aucun n'a besoin d'Internet une fois son image téléchargée, et aucun n'envoie de statistiques.
@@ -21,12 +22,13 @@ services:
     environment:
       OTEL_PHP_AUTOLOAD_ENABLED: "true"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
-    # C'est Docker, et non le conteneur, qui envoie : d'où 127.0.0.1. En UDP, le site n'attend jamais Alloy, mais une ligne peut se perdre ;
-    # « docker compose logs app » marche toujours.
+    # C'est Docker, et non le conteneur, qui envoie : il ne connaît pas le nom « alloy », d'où son adresse. En UDP, le site n'attend jamais Alloy,
+    # mais une ligne peut se perdre, et celles écrites pendant un arrêt d'Alloy le sont ; « docker compose logs app » marche toujours.
+    # Pas de port publié sur 127.0.0.1 : après un arrêt d'Alloy, Docker Desktop perdait aussi tous les journaux suivants.
     logging:
       driver: syslog
       options:
-        syslog-address: "udp://127.0.0.1:${SYSLOG_PORT:-11514}"
+        syslog-address: "udp://${SYSLOG_SUBNET_PREFIX:-10.213.87}.2:1514"
         syslog-format: rfc5424micro
         tag: raccourcisseur
 
@@ -98,8 +100,10 @@ services:
     # L'utilisateur « alloy » de l'image, qui démarre en root sans cette ligne.
     user: "473:473"
     command: ["run", "--disable-reporting", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
-    ports:
-      - "127.0.0.1:${SYSLOG_PORT:-11514}:1514/udp"
+    networks:
+      default:
+      journaux:
+        ipv4_address: "${SYSLOG_SUBNET_PREFIX:-10.213.87}.2"
     volumes:
       - ./observabilite/config.alloy:/etc/alloy/config.alloy:ro
       - alloy_data:/var/lib/alloy/data
@@ -187,6 +191,12 @@ services:
 
 networks:
   grafana:
+  # Pour l'adresse fixe d'Alloy, qui y est seul. Un réseau à part, et non « default » : le changer obligerait Compose à recréer celui de la
+  # production, et le site tomberait quand on ajoute ou retire l'observabilité.
+  journaux:
+    ipam:
+      config:
+        - subnet: "${SYSLOG_SUBNET_PREFIX:-10.213.87}.0/29"
 
 volumes:
   prometheus_data:

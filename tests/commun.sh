@@ -169,26 +169,30 @@ port_libre() {
   return 1
 }
 
-# Un port UDP libre de 127.0.0.1 : la liste des ports ouverts, lue dans /proc (Linux) ou par netstat (macOS), car une connexion UDP réussit toujours.
-port_udp_libre() {
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-    candidat=$((18000 + $(od -An -N2 -tu2 /dev/urandom | tr -d ' ') % 1000))
-    if [ -r /proc/net/udp ]; then
-      pris="$(cat /proc/net/udp /proc/net/udp6 2> /dev/null | grep -c -i ":$(printf '%04X' "$candidat") ")"
-    else
-      pris="$(netstat -an -p udp | grep -c -E "[.:]$candidat ")"
-    fi
-    if [ "$pris" -eq 0 ]; then
-      echo "$candidat"
-      return 0
-    fi
-  done
-  return 1
-}
-
 fin_phase() {
   durees="$durees$1;$((SECONDS - $2))
 "
+}
+
+# monter_pile : « docker compose up » avec l'observabilité. Au premier appel, tire le petit réseau des journaux (SYSLOG_SUBNET_PREFIX). C'est Docker qui
+# départage : il refuse un sous-réseau déjà pris, même par un lancement parti au même instant, et un autre est alors tiré.
+monter_pile() {
+  for _ in 1 2 3 4 5; do
+    if [ -z "${SYSLOG_SUBNET_PREFIX:-}" ]; then
+      # 10.200 à 10.249 : loin des réseaux de Docker (172.17 à 172.31, 192.168) et des premiers 10.x, souvent pris par la machine ou un VPN.
+      SYSLOG_SUBNET_PREFIX="10.$((200 + $(od -An -N1 -tu1 /dev/urandom | tr -d ' ') % 50)).$(od -An -N1 -tu1 /dev/urandom | tr -d ' ')"
+      export SYSLOG_SUBNET_PREFIX
+    fi
+    borne 300 dc up -d --wait > "$dossier/up" 2>&1
+    code_borne=$?
+    [ "$code_borne" -ne 0 ] || return 0
+    grep -q -i 'overlap' "$dossier/up" || break
+    echo "Le sous-réseau $SYSLOG_SUBNET_PREFIX.0/29 est déjà pris : un autre est tiré."
+    SYSLOG_SUBNET_PREFIX=""
+  done
+  tail -n 20 "$dossier/up" >&2
+  apres_borne "$code_borne" "docker compose up" 300
+  echec "docker compose up a échoué (code $code_borne)."
 }
 
 afficher_durees() {

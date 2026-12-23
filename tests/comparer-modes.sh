@@ -65,10 +65,17 @@ traces_recues() {
   grafana prometheus api/v1/query 'query=sum(traces_spanmetrics_calls_total{span_name="GET app_redirect"}) or vector(0)' | jq -r '.data.result[0].value[1]'
 }
 
-# Pour « attendre » : au moins 95 % des traces annoncées. L'envoi est abandonné au bout de 0,2 seconde, une trace peut donc se perdre.
+# Pour « attendre » : toutes les traces annoncées ; ou au moins 95 % si plus aucune n'arrive en dix secondes, car l'envoi est abandonné au bout de
+# 0,2 seconde et une trace peut se perdre. S'arrêter dès 95 % laisserait les dernières arriver pendant la mesure suivante, et y être comptées.
 traces_arrivees() {
-  vu="$(($(traces_recues) - traces_avant)) traces sur $1"
-  [ "${vu%% *}" -ge $(($1 * 95 / 100)) ]
+  recues="$(($(traces_recues) - traces_avant))"
+  vu="$recues traces sur $1"
+  [ "$recues" -lt "$1" ] || return 0
+  if [ "$recues" -ge $(($1 * 95 / 100)) ]; then
+    sleep 10
+    [ "$(($(traces_recues) - traces_avant))" -ne "$recues" ] || return 0
+  fi
+  return 1
 }
 
 # mesurer <passage> <mode> <traces : oui ou non> : un passage. Résultats dans les fichiers passages-<mode>-<traces> et traces-<mode>-<traces>.
@@ -84,7 +91,7 @@ mesurer() {
   fi
   export FRANKENPHP_CONFIG
   printf 'services: {app: {environment: {OTEL_PHP_AUTOLOAD_ENABLED: "%s"}}}\n' "$([ "$traces" = oui ] && echo true || echo false)" > "$dossier/traces.yaml"
-  borne 300 dc up -d --wait > "$dossier/up" 2>&1 || { code_borne=$?; tail -n 20 "$dossier/up" >&2; apres_borne "$code_borne" "docker compose up" 300; echec "docker compose up a échoué (code $code_borne)."; }
+  monter_pile
   if [ "$(sql "SELECT count(*) FROM link")" = 0 ]; then
     sql "INSERT INTO member (password, email, display_name) VALUES ('x', 'mesure@example.com', 'x');
       INSERT INTO link (code, target, active, owner_id, created_at) SELECT '$code_lien', 'https://example.org/mesure', true, id, now() FROM member" || echec "l'insertion du lien a échoué."
@@ -142,11 +149,10 @@ GRAFANA_PORT="$APP_PORT"
 while [ "$GRAFANA_PORT" = "$APP_PORT" ]; do
   GRAFANA_PORT="$(port_libre)" || echec "aucun port libre entre 18000 et 18999."
 done
-SYSLOG_PORT="$(port_udp_libre)" || echec "aucun port UDP libre entre 18000 et 18999."
 APP_SECRET="$(aleatoire 32)"
 POSTGRES_PASSWORD="$(aleatoire 12)"
-export IMAGE="$image" APP_PORT GRAFANA_PORT SYSLOG_PORT APP_SECRET POSTGRES_PASSWORD
-unset PROD_DATABASE_URL SITE_URL SYMFONY_TRUSTED_PROXIES
+export IMAGE="$image" APP_PORT GRAFANA_PORT APP_SECRET POSTGRES_PASSWORD
+unset PROD_DATABASE_URL SITE_URL SYSLOG_SUBNET_PREFIX SYMFONY_TRUSTED_PROXIES
 site="http://127.0.0.1:$APP_PORT"
 grafana="http://127.0.0.1:$GRAFANA_PORT"
 echo 'services: {}' > "$dossier/traces.yaml"

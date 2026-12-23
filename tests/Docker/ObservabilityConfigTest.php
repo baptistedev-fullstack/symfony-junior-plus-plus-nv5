@@ -3,6 +3,7 @@
 namespace App\Tests\Docker;
 
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\HttpFoundation\IpUtils;
 use Symfony\Component\Yaml\Yaml;
 
 /**
@@ -28,6 +29,20 @@ class ObservabilityConfigTest extends TestCase
     private function services(string $path): array
     {
         return Yaml::parseFile(self::ROOT.'/'.$path)['services'];
+    }
+
+    /**
+     * Compose accepte une liste de réseaux, ou un tableau de réglages par réseau.
+     *
+     * @param array<string, mixed> $service
+     *
+     * @return list<string>
+     */
+    private function networksOf(array $service): array
+    {
+        $networks = $service['networks'] ?? ['default'];
+
+        return array_is_list($networks) ? $networks : array_keys($networks);
     }
 
     /**
@@ -82,8 +97,7 @@ class ObservabilityConfigTest extends TestCase
 
         $this->assertEquals([
             'grafana' => ['127.0.0.1:${GRAFANA_PORT:-3000}:3000'],
-            'alloy' => ['127.0.0.1:${SYSLOG_PORT:-11514}:1514/udp'],
-        ], $published, 'Grafana et le syslog, rien de plus.');
+        ], $published, 'Grafana, rien de plus.');
     }
 
     public function testEveryImageIsPinnedByDigest(): void
@@ -113,10 +127,40 @@ class ObservabilityConfigTest extends TestCase
         $this->assertSame('http://alloy:4318', $app['environment']['OTEL_EXPORTER_OTLP_ENDPOINT']);
         $this->assertSame('syslog', $app['logging']['driver']);
         $this->assertSame([
-            'syslog-address' => 'udp://127.0.0.1:${SYSLOG_PORT:-11514}',
+            'syslog-address' => 'udp://${SYSLOG_SUBNET_PREFIX:-10.213.87}.2:1514',
             'syslog-format' => 'rfc5424micro',
             'tag' => 'raccourcisseur',
         ], $app['logging']['options']);
+    }
+
+    /**
+     * Docker envoie le journal du site à l'adresse d'Alloy, sans passer par un port publié : après un arrêt d'Alloy, Docker Desktop perdait
+     * tous les journaux suivants. L'adresse est donc fixe, sur un réseau où Alloy est seul : aucun autre conteneur ne peut la prendre.
+     */
+    public function testTheSyslogAddressBelongsToAlloyAlone(): void
+    {
+        $compose = Yaml::parseFile(self::ROOT.'/compose.observabilite.yaml');
+        $resolve = static fn (string $value): string => str_replace('${SYSLOG_SUBNET_PREFIX:-10.213.87}', '10.213.87', $value);
+        $alloy = $resolve($compose['services']['alloy']['networks']['journaux']['ipv4_address']);
+
+        $this->assertSame("udp://$alloy:1514", $resolve($compose['services']['app']['logging']['options']['syslog-address']));
+        $this->assertTrue(IpUtils::checkIp($alloy, $resolve($compose['networks']['journaux']['ipam']['config'][0]['subnet'])));
+
+        foreach ($compose['services'] as $name => $service) {
+            $this->assertSame('alloy' === $name, \in_array('journaux', $this->networksOf($service), true), $name);
+        }
+        $this->assertContains('default', $this->networksOf($compose['services']['alloy']), 'Le site y envoie ses traces.');
+    }
+
+    /**
+     * Changer le réseau « default » obligerait Compose à le recréer : la base y perdait son nom, et le site tombait quand on ajoutait
+     * l'observabilité à une production en marche.
+     */
+    public function testAddingTheObservabilityLeavesTheNetworkOfTheProductionAlone(): void
+    {
+        $this->assertArrayNotHasKey('default', Yaml::parseFile(self::ROOT.'/compose.observabilite.yaml')['networks']);
+        $this->assertArrayNotHasKey('networks', Yaml::parseFile(self::ROOT.'/compose.prod.yaml'));
+        $this->assertArrayNotHasKey('logging', $this->services('compose.prod.yaml')['app']);
     }
 
     /**
@@ -186,7 +230,7 @@ class ObservabilityConfigTest extends TestCase
         $this->assertSame(['grafana'], $services['grafana']['networks']);
         foreach ($services as $name => $service) {
             if (!\in_array($name, ['grafana', 'sources'], true)) {
-                $this->assertNotContains('grafana', $service['networks'] ?? ['default'], $name);
+                $this->assertNotContains('grafana', $this->networksOf($service), $name);
             }
         }
         $this->assertEqualsCanonicalizing(['default', 'grafana'], $services['sources']['networks']);
