@@ -1,0 +1,9 @@
+{% extends 'base.html.twig' %}
+
+{% block title %}Page introuvable - Liens courts{% endblock %}
+
+{% block body %}
+    <h1>Cette page n'existe pas.</h1>
+    <p>La page demandée n'existe pas, ou plus : un lien court peut avoir été désactivé.</p>
+    <p><a href="{{ path('app_link_index') }}">Revenir à mes liens</a></p>
+{% endblock %}

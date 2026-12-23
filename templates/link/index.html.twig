@@ -1,0 +1,47 @@
+{% extends 'base.html.twig' %}
+
+{% block title %}Mes liens - Liens courts{% endblock %}
+
+{% block body %}
+    <h1>Mes liens</h1>
+
+    {{ form_start(form, {action: path('app_link_index'), method: 'post'}) }}
+        {{ form_errors(form) }}
+        <div class="field">
+            {{ form_label(form.target) }}
+            {{ form_errors(form.target) }}
+            {{ form_widget(form.target) }}
+        </div>
+        <button type="submit">Raccourcir</button>
+    {{ form_end(form) }}
+
+    {% if links is empty %}
+        <p class="empty">Vous n'avez pas encore de lien court. Collez une adresse ci-dessus pour créer le premier.</p>
+    {% else %}
+        <p class="hint">{{ total }} {{ total > 1 ? 'liens' : 'lien' }}</p>
+        <ul class="links">
+            {% for link in links %}
+                <li class="link{{ link.active ? '' : ' link-disabled' }}">
+                    <span class="link-short">{{ urls[link.code] }}</span>
+                    <p class="link-target">{{ link.target }}</p>
+                    {% if link.active %}
+                        <form method="post" action="{{ path('app_link_disable', {code: link.code}) }}">
+                            <input type="hidden" name="_token" value="{{ csrf_token(disable_token_id) }}">
+                            <button type="submit">Désactiver<span class="visually-hidden"> le lien {{ link.code }}</span></button>
+                        </form>
+                    {% else %}
+                        <span class="status">Désactivé</span>
+                    {% endif %}
+                </li>
+            {% endfor %}
+        </ul>
+
+        {% if pages > 1 %}
+            <nav class="pagination" aria-label="Pages de la liste">
+                {% if page > 1 %}<a href="{{ path('app_link_index', {page: page - 1}) }}">Page précédente</a>{% endif %}
+                <span>Page {{ page }} sur {{ pages }}</span>
+                {% if page < pages %}<a href="{{ path('app_link_index', {page: page + 1}) }}">Page suivante</a>{% endif %}
+            </nav>
+        {% endif %}
+    {% endif %}
+{% endblock %}
