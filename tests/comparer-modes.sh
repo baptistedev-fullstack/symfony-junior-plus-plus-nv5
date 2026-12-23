@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# Usage : bash tests/comparer-modes.sh <image>      (par exemple : docker build -t nv5-prod . && bash tests/comparer-modes.sh nv5-prod)
+#
+# Mesure la vitesse des redirections de l'image de production : FrankenPHP en mode classique et en mode worker, sans et avec les traces.
+# Huit fils PHP dans les deux modes, 3 000 redirections à huit de front par passage (ab), après un échauffement ; trois passages, dont la médiane
+# est gardée. Le résultat est un tableau Markdown, avec la machine et les versions.
+#
+# Les chiffres ne valent que pour la machine qui les donne : ce script n'est pas dans la CI et ne fixe aucun seuil.
+#
+# Ce qui rend la mesure honnête, vérifié à chaque passage :
+#   - chaque réponse est une 302 : compté par le serveur, car ab ne distingue pas une 302 d'une 500 ;
+#   - avec les traces, elles arrivent vraiment dans Tempo ; sans elles, il n'en arrive aucune ;
+#   - le nombre de fils PHP est celui que FrankenPHP annonce.
+# Les outils d'observabilité tournent dans les quatre cas, et le journal du site part au même endroit : seules les traces changent. ab tourne dans
+# un conteneur du même réseau : ni le port publié de Docker Desktop, ni la version d'ab de la machine n'entrent dans la mesure. Le lien est écrit
+# directement en base : les limites de l'application (connexion, création de liens) n'interviennent pas, et la redirection n'en a aucune.
+#
+# Variables : VERIF_PROJET (junior-plus-plus-nv5-modes et un suffixe) et VERIF_GARDER, décrites dans tests/commun.sh.
+# Compatible bash 3.2 (macOS) et bash 5. Demande docker compose 2.24 ou plus, curl, jq, awk, od, pkill.
+
+cd "$(dirname "$0")/.." || exit 1
+# shellcheck source=tests/commun.sh
+. tests/commun.sh
+preparer_lancement junior-plus-plus-nv5-modes 1 "${1:-}"
+projets="$projet"
+fichiers_compose=(-f compose.prod.yaml -f compose.observabilite.yaml)
+# httpd:2.4.72-alpine, pour ab
+image_ab=httpd@sha256:5f1037c652aeef1cba075073b478cccb3427c3926acf939f838f3eba33425b34
+fils=8
+requetes=3000
+code_lien=Mesure2
+
+dc() {
+  docker compose -p "$projet" "${fichiers_compose[@]}" -f "$dossier/traces.yaml" "$@" < /dev/null
+}
+
+journaux_echec() {
+  echo "--- journaux du site (dernières lignes)"
+  dc logs --no-color --no-log-prefix --tail 10 app migrate 2>&1 | cut -c1-600
+}
+
+exiger_outils docker curl jq awk od pkill
+
+# lancer_ab <nombre> : des redirections à huit de front. La sortie d'ab va dans le fichier « ab ».
+lancer_ab() {
+  docker run --rm --label "$etiquette_run" --network "${projet}_default" "$image_ab" \
+    ab -q -n "$1" -c "$fils" "http://app:8080/$code_lien" > "$dossier/ab" 2>&1 < /dev/null || echec "ab a échoué" "$(tail -n 3 "$dossier/ab")"
+}
+
+# Une mesure de FrankenPHP ou de Caddy, lue dans le conteneur : mesure <début de la ligne, expression régulière d'awk>. Somme des lignes.
+mesure() {
+  dc exec -T app curl --silent --max-time 5 http://127.0.0.1:9180/metrics | awk -v debut="^$1" '$0 ~ debut { somme += $NF; vue = 1 } END { print (vue ? somme : "absente") }'
+}
+
+# Les réponses de PHP : « 302 autres ». Le contrôle de santé de Compose (200) est à part.
+reponses() {
+  dc exec -T app curl --silent --max-time 5 http://127.0.0.1:9180/metrics | awk '
+    /^caddy_http_request_duration_seconds_count\{/ && /handler="php"/ { if (/code="302"/) redirections += $NF; else if (!/code="200"/) autres += $NF }
+    END { print redirections + 0, autres + 0 }'
+}
+
+# Les traces de redirections reçues par Tempo depuis le début.
+traces_recues() {
+  grafana prometheus api/v1/query 'query=sum(traces_spanmetrics_calls_total{span_name="GET app_redirect"}) or vector(0)' | jq -r '.data.result[0].value[1]'
+}
+
+# Pour « attendre » : au moins 95 % des traces annoncées. L'envoi est abandonné au bout de 0,2 seconde, une trace peut donc se perdre.
+traces_arrivees() {
+  vu="$(($(traces_recues) - traces_avant)) traces sur $1"
+  [ "${vu%% *}" -ge $(($1 * 95 / 100)) ]
+}
+
+# mesurer <mode> <traces : oui ou non> : ajoute une ligne au tableau.
+mesurer() {
+  echo "== Mode $1, traces : $2 =="
+  if [ "$1" = worker ]; then
+    FRANKENPHP_CONFIG="worker ./public/index.php $fils"
+  else
+    FRANKENPHP_CONFIG="num_threads $fils"
+  fi
+  export FRANKENPHP_CONFIG
+  printf 'services: {app: {environment: {OTEL_PHP_AUTOLOAD_ENABLED: "%s"}}}\n' "$([ "$2" = oui ] && echo true || echo false)" > "$dossier/traces.yaml"
+  borne 300 dc up -d --wait > "$dossier/up" 2>&1 || { code_borne=$?; tail -n 20 "$dossier/up" >&2; apres_borne "$code_borne" "docker compose up" 300; echec "docker compose up a échoué (code $code_borne)."; }
+  if [ "$(sql "SELECT count(*) FROM link")" = 0 ]; then
+    sql "INSERT INTO member (password, email, display_name) VALUES ('x', 'mesure@example.com', 'x');
+      INSERT INTO link (code, target, active, owner_id, created_at) SELECT '$code_lien', 'https://example.org/mesure', true, id, now() FROM member" || echec "l'insertion du lien a échoué."
+  fi
+
+  # Les fils qui répondent : tous en mode classique ; les workers en mode worker (FrankenPHP garde un fil de plus, qui ne sert aucune requête ici).
+  if [ "$1" = worker ]; then
+    verifier "workers annoncés par FrankenPHP" "$fils" "$(mesure 'frankenphp_total_workers')"
+  else
+    verifier "fils PHP annoncés par FrankenPHP" "$fils" "$(mesure 'frankenphp_total_threads')"
+    verifier "aucun worker en mode classique" absente "$(mesure 'frankenphp_total_workers')"
+  fi
+
+  traces_avant="$(traces_recues)"
+  identifiant="$(curl --silent --max-time 15 --dump-header "$dossier/entetes" --output /dev/null "$site/$code_lien"; entete X-Trace-Id)"
+  [ "$2" = oui ] && attendu=oui || attendu=non
+  verifier "les réponses portent un X-Trace-Id" "$attendu" "$([ -n "$identifiant" ] && echo oui || echo non)"
+
+  lancer_ab 1000
+  : > "$dossier/passages"
+  for passage in 1 2 3; do
+    avant="$(reponses)"
+    lancer_ab "$requetes"
+    apres="$(reponses)"
+    verifier "passage $passage : réponses 302 comptées par le serveur" "$requetes" "$((${apres% *} - ${avant% *}))" > "$dossier/sortie"
+    verifier "passage $passage : réponses autres que 302" 0 "$((${apres#* } - ${avant#* }))" > "$dossier/sortie"
+    verifier "passage $passage : échecs vus par ab" 0 "$(awk '/^Failed requests:/ { print $3 }' "$dossier/ab")" > "$dossier/sortie"
+    awk '/^Requests per second:/ { debit = $4 } $1 == "50%" { p50 = $2 } $1 == "95%" { p95 = $2 } END { print debit, p50, p95 }' "$dossier/ab" >> "$dossier/passages"
+    echo "OK : passage $passage : $requetes réponses 302 sur $requetes, $(tail -n 1 "$dossier/passages" | awk '{ print $1 " par seconde, p50 " $2 " ms, p95 " $3 " ms" }')"
+  done
+
+  envoyees=$((1 + 1000 + 3 * requetes))
+  if [ "$2" = oui ]; then
+    attendre "les traces de ces redirections dans Tempo (95 % au moins)" traces_arrivees "$envoyees"
+    echo "     $vu"
+    part="$(awk -v recues="${vu%% *}" -v envoyees="$envoyees" 'BEGIN { printf "%.1f %%", recues * 100 / envoyees }')"
+  else
+    # Le temps qu'une trace mettrait à arriver dans les mesures (10 secondes au plus, mesuré).
+    sleep 15
+    verifier "traces reçues par Tempo" 0 "$(($(traces_recues) - traces_avant))"
+    part="aucune"
+  fi
+  # La médiane des trois passages, avec les durées de ce passage-là.
+  sort -n "$dossier/passages" | sed -n 2p | awk -v mode="$1" -v traces="$2" -v part="$part" -v tous="$(awk '{ printf "%s%.0f", (NR > 1 ? ", " : ""), $1 }' "$dossier/passages")" \
+    '{ printf "| %s | %s | **%.0f** | %s | %s ms | %s ms | %s |\n", mode, traces, $1, tous, $2, $3, part }' >> "$dossier/tableau"
+}
+
+# ============================================================================================================
+echo "== Préparation (image : $image) =="
+docker image inspect "$image" > /dev/null 2>&1 || echec "l'image « $image » n'existe pas : construisez-la (docker build -t $image .)."
+APP_PORT="$(port_libre)" || echec "aucun port libre entre 18000 et 18999."
+GRAFANA_PORT="$APP_PORT"
+while [ "$GRAFANA_PORT" = "$APP_PORT" ]; do
+  GRAFANA_PORT="$(port_libre)" || echec "aucun port libre entre 18000 et 18999."
+done
+SYSLOG_PORT="$(port_udp_libre)" || echec "aucun port UDP libre entre 18000 et 18999."
+APP_SECRET="$(aleatoire 32)"
+POSTGRES_PASSWORD="$(aleatoire 12)"
+export IMAGE="$image" APP_PORT GRAFANA_PORT SYSLOG_PORT APP_SECRET POSTGRES_PASSWORD
+unset PROD_DATABASE_URL SITE_URL SYMFONY_TRUSTED_PROXIES
+site="http://127.0.0.1:$APP_PORT"
+grafana="http://127.0.0.1:$GRAFANA_PORT"
+: > "$dossier/tableau"
+echo 'services: {}' > "$dossier/traces.yaml"
+demarre=oui
+
+for mode in classique worker; do
+  for traces in non oui; do
+    mesurer "$mode" "$traces"
+  done
+done
+
+# La machine : ce qui explique les chiffres, rien qui la désigne (ni son nom, ni celui de l'utilisateur).
+processeur="$(sysctl -n machdep.cpu.brand_string 2> /dev/null || sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo 2> /dev/null | head -n 1)"
+version_php="$(dc exec -T app php -r 'require "/app/vendor/autoload.php"; echo PHP_VERSION, ", Symfony ", Symfony\Component\HttpKernel\Kernel::VERSION;')"
+version_frankenphp="$(dc exec -T app frankenphp version | awk '{ print $1 " " $2; exit }')"
+
+echo
+echo "### Redirections par seconde, le $(date +%Y-%m-%d)"
+echo
+echo "| Mode | Traces | Redirections/s (médiane) | Les trois passages | p50 | p95 | Traces reçues |"
+echo "|---|---|---|---|---|---|---|"
+cat "$dossier/tableau"
+echo
+echo "- Mesure : $requetes redirections par passage, $fils à la fois, $fils fils PHP dans les deux modes, après 1 000 redirections d'échauffement."
+echo "- Machine : ${processeur:-processeur inconnu}, $(uname -sm) ; Docker $(docker version --format '{{.Server.Version}}'), $(docker info --format '{{.NCPU}}') processeurs et $(docker info --format '{{.MemTotal}}' | awk '{ printf "%.1f", $1 / 1024 / 1024 / 1024 }') Gio de mémoire pour les conteneurs."
+echo "- Versions : $version_frankenphp, PHP $version_php, PostgreSQL $(sql 'SHOW server_version'), ab $(docker run --rm --label "$etiquette_run" "$image_ab" ab -V | sed -n 's/.*Version \([0-9.]*\).*/\1/p')."
+echo
+echo "Durée : $((SECONDS - debut_script)) s"

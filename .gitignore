@@ -28,5 +28,8 @@
 
 .DS_Store
 
+# chromedriver, installé par « vendor/bin/bdi detect drivers » (tests/E2E).
+/drivers/
+
 # Toujours en dernière ligne : ignore toutes les clés de déchiffrement.
 /config/secrets/**/*.decrypt.private.php
