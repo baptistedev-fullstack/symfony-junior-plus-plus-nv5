@@ -1,0 +1,32 @@
+{% extends 'base.html.twig' %}
+
+{% block title %}Statistiques de {{ link.code }} - Liens courts{% endblock %}
+
+{% block body %}
+    <h1>Statistiques du lien {{ link.code }}</h1>
+    <p class="link-short">{{ url }}</p>
+    <p class="link-target">{{ link.target }}</p>
+    {% if not link.active %}<p class="status">Ce lien est désactivé : il ne redirige plus.</p>{% endif %}
+
+    <p class="total"><strong>{{ total }}</strong> {{ total > 1 ? 'clics' : 'clic' }} depuis la création du lien.</p>
+
+    <table class="statistics">
+        <caption>Clics des {{ days|length }} derniers jours (jours de Paris), du plus ancien au plus récent</caption>
+        <thead>
+            <tr>
+                <th scope="col">Jour</th>
+                <th scope="col">Clics</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for day, clicks in days %}
+                <tr>
+                    <th scope="row">{{ day|date('d/m/Y') }}</th>
+                    <td>{{ clicks }}</td>
+                </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    <p><a href="{{ path('app_link_index') }}">Revenir à mes liens</a></p>
+{% endblock %}

@@ -24,6 +24,7 @@
                 <li class="link{{ link.active ? '' : ' link-disabled' }}">
                     <span class="link-short">{{ urls[link.code] }}</span>
                     <p class="link-target">{{ link.target }}</p>
+                    <p class="link-clicks">{{ clicks[link.id] }} {{ clicks[link.id] > 1 ? 'clics' : 'clic' }} · <a href="{{ path('app_link_statistics', {code: link.code}) }}">Statistiques<span class="visually-hidden"> du lien {{ link.code }}</span></a></p>
                     {% if link.active %}
                         <form method="post" action="{{ path('app_link_disable', {code: link.code}) }}">
                             <input type="hidden" name="_token" value="{{ csrf_token(disable_token_id) }}">

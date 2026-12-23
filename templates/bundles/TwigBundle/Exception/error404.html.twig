@@ -1,9 +1,22 @@
-{% extends 'base.html.twig' %}
-
-{% block title %}Page introuvable - Liens courts{% endblock %}
-
-{% block body %}
-    <h1>Cette page n'existe pas.</h1>
-    <p>La page demandée n'existe pas, ou plus : un lien court peut avoir été désactivé.</p>
-    <p><a href="{{ path('app_link_index') }}">Revenir à mes liens</a></p>
-{% endblock %}
+{# Page autonome, comme error.html.twig : elle ne lit ni la session ni l'utilisateur. Le 404 d'un lien court (route sans état) l'affiche, et
+   une page qui touche à la session y lèverait une erreur 500 au lieu du 404. #}
+<!DOCTYPE html>
+<html lang="fr">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Page introuvable - Liens courts</title>
+        <style>
+            body { max-width: 40rem; margin: 0 auto; padding: 1rem; font-family: system-ui, sans-serif; line-height: 1.5; color: #1a2433; background: #ffffff; }
+            a { color: #0b4f9c; }
+            a:focus-visible { outline: 3px solid #0b4f9c; outline-offset: 2px; }
+        </style>
+    </head>
+    <body>
+        <main>
+            <h1>Cette page n'existe pas.</h1>
+            <p>La page demandée n'existe pas, ou plus : un lien court peut avoir été désactivé.</p>
+            <p><a href="{{ path('app_link_index') }}">Revenir à mes liens</a></p>
+        </main>
+    </body>
+</html>

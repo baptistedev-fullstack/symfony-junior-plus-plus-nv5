@@ -5,6 +5,7 @@ namespace App\Controller;
 use App\Entity\Member;
 use App\Form\LinkType;
 use App\Link\CodeGenerator;
+use App\Link\LinkStatistics;
 use App\Link\ShortUrl;
 use App\Link\TargetNormalizer;
 use App\Repository\LinkRepository;
@@ -28,6 +29,7 @@ final class LinkController extends AbstractController
         private readonly LinkRepository $links,
         private readonly CodeGenerator $codes,
         private readonly ShortUrl $shortUrl,
+        private readonly LinkStatistics $statistics,
         private readonly ClockInterface $clock,
         private readonly EntityManagerInterface $entityManager,
     ) {
@@ -80,11 +82,28 @@ final class LinkController extends AbstractController
             'form' => $form,
             'links' => $links,
             'urls' => $urls,
+            'clicks' => $this->statistics->totalsOf($links),
             'page' => $page,
             'pages' => $pages,
             'total' => $total,
             'disable_token_id' => self::DISABLE_TOKEN_ID,
         ], new Response(status: $form->isSubmitted() ? Response::HTTP_UNPROCESSABLE_ENTITY : Response::HTTP_OK));
+    }
+
+    /**
+     * Les clics d'un lien des trente derniers jours, en tableau. Le lien d'un autre membre n'existe pas pour le membre : 404.
+     */
+    #[Route('/liens/{code}/statistiques', name: 'app_link_statistics', requirements: ['code' => CodeGenerator::PATTERN], methods: ['GET'])]
+    public function statistics(string $code, #[CurrentUser] Member $member): Response
+    {
+        $link = $this->links->findOneOf($member, $code) ?? throw new NotFoundHttpException();
+
+        return $this->render('link/statistics.html.twig', [
+            'link' => $link,
+            'url' => $this->shortUrl->for($link),
+            'days' => $this->statistics->lastDays($link),
+            'total' => $this->statistics->total($link),
+        ]);
     }
 
     /**

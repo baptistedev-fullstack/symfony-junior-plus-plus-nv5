@@ -55,3 +55,18 @@ when@test:
             public: true
             arguments:
                 - '%env(APP_CACHE_DSN)%'
+
+        # Ce que les tests de la redirection regardent. Le journal des erreurs (monolog.yaml, gestionnaire « recorder ») : la redirection
+        # doit y laisser le code du lien, jamais sa destination. Le compteur de requêtes SQL : la liste des liens n'en envoie pas une par
+        # lien. Le compteur de clics est public pour qu'un test lui substitue un compteur qui échoue.
+        Monolog\Handler\TestHandler:
+            public: true
+        App\Tests\Support\QueryLogger:
+            public: true
+        App\Tests\Support\QueryLoggerMiddleware:
+            class: Doctrine\DBAL\Logging\Middleware
+            arguments: ['@App\Tests\Support\QueryLogger']
+            tags: ['doctrine.middleware']
+        App\Link\ClickCounter:
+            autowire: true
+            public: true

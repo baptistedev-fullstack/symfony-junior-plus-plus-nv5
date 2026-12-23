@@ -28,6 +28,10 @@ when@test:
                 type: stream
                 path: "%kernel.logs_dir%/%kernel.environment%.log"
                 level: debug
+            # Les tests lisent le journal ici (Monolog\Handler\TestHandler, public dans config/services.yaml).
+            recorder:
+                type: service
+                id: Monolog\Handler\TestHandler
 
 when@prod:
     monolog:
