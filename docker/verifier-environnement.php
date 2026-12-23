@@ -6,7 +6,12 @@
 //   - APP_SECRET, DATABASE_URL, APP_CACHE_DSN ou DEFAULT_URI est vide ou absent ;
 //   - APP_SECRET vaut une valeur écrite dans le dépôt (publique) ou fait moins de 32 octets ;
 //   - DATABASE_URL ne s'analyse pas : le plus souvent, un caractère spécial du mot de passe n'est pas encodé ;
-//   - APP_CACHE_DSN ne commence pas par « pgsql: » (le seul format que cache.default_provider accepte pour PostgreSQL) ;
+//   - APP_CACHE_DSN n'est pas un DSN PDO « pgsql: » (le seul format que cache.default_provider accepte pour PostgreSQL) fait de segments
+//     « nom=valeur » séparés par « ; » : noms host, port, dbname, user, password et sslmode, chacun une fois au plus, valeurs sans espace,
+//     apostrophe ni barre oblique inverse. PDO coupe le DSN à chaque « ; » : un mot de passe qui en contient serait lu comme d'autres
+//     paramètres (et un morceau en irait au journal). Le remède : un DSN sans password=… et la variable PGPASSWORD ;
+//   - DEFAULT_URI ne commence pas par http:// ou https:// ; DATABASE_URL n'est pas une adresse postgresql:// ;
+//   - SYMFONY_TRUSTED_PROXIES contient un sous-réseau « /0 » (toutes les adresses de confiance : n'importe qui choisirait son adresse IP) ;
 //   - DEFAULT_URI est en https et SYMFONY_TRUSTED_PROXIES est vide : l'image ne parle que HTTP, donc un site en https est derrière un proxy.
 //     Non déclaré, Symfony verrait l'adresse du proxy pour tous les visiteurs : une seule limite de connexion par adresse IP pour tous,
 //     et un cookie de session sans « Secure ».
@@ -18,6 +23,8 @@ const SECRETS_DU_DEPOT = [
     '29243fb1cf8e70887e182944da2657cb', // .env.dev
     '$ecretf0rt3st', // .env.test
 ];
+
+const CONSEIL_CACHE = 'donnez un APP_CACHE_DSN sans password=… et le mot de passe par la variable PGPASSWORD.';
 
 const CONSEIL_MOT_DE_PASSE = 'Un caractère spécial du mot de passe doit être encodé, par exemple %40 pour @.';
 
@@ -36,6 +43,9 @@ function probleme_adresse_de_base(string $adresse): ?string
         return 'ce n\'est pas une adresse de la forme postgresql://utilisateur:motdepasse@serveur:5432/base. '.CONSEIL_MOT_DE_PASSE;
     }
     [, $autorite, $reste] = $morceaux;
+    if (1 !== preg_match('~^postgres(?:ql)?://~i', $adresse)) {
+        return 'l\'adresse doit commencer par postgresql://. '.CONSEIL_MOT_DE_PASSE;
+    }
 
     $arobase = strrpos($autorite, '@');
     $identifiants = false === $arobase ? '' : substr($autorite, 0, $arobase);
@@ -52,6 +62,27 @@ function probleme_adresse_de_base(string $adresse): ?string
     }
     if (isset($hote[1]) && ((int) $hote[1] < 1 || (int) $hote[1] > 65535)) {
         return 'le port n\'est pas valable. '.CONSEIL_MOT_DE_PASSE;
+    }
+
+    return null;
+}
+
+/** La raison pour laquelle le DSN du cache n'est pas accepté, ou null. Ne cite jamais une valeur. */
+function probleme_dsn_du_cache(string $dsn): ?string
+{
+    if (!str_starts_with($dsn, 'pgsql:')) {
+        return 'doit commencer par « pgsql: » (par exemple pgsql:host=database;port=5432;dbname=app;user=app). Si le mot de passe contient un « ; » : '.CONSEIL_CACHE;
+    }
+    $vus = [];
+    foreach (explode(';', substr($dsn, \strlen('pgsql:'))) as $segment) {
+        if (1 !== preg_match('/^(host|port|dbname|user|password|sslmode)=[^\s\'\\\\]+$/', $segment, $morceaux)) {
+            return 'n\'est pas un DSN « pgsql: » valable : ce doit être une suite de « nom=valeur » séparés par « ; » (noms permis : host, port, dbname, user, password, sslmode ; valeurs sans espace, '
+                .'apostrophe ni barre oblique inverse). Un « ; » dans le mot de passe coupe le DSN : '.CONSEIL_CACHE;
+        }
+        if (isset($vus[$morceaux[1]])) {
+            return 'répète un paramètre du DSN « pgsql: ». Un « ; » dans le mot de passe coupe le DSN : '.CONSEIL_CACHE;
+        }
+        $vus[$morceaux[1]] = true;
     }
 
     return null;
@@ -83,12 +114,25 @@ if (null !== $base && null !== ($raison = probleme_adresse_de_base($base))) {
 }
 
 $cache = valeur('APP_CACHE_DSN');
-if (null !== $cache && !str_starts_with($cache, 'pgsql:')) {
-    $problemes['APP_CACHE_DSN'] = 'doit commencer par « pgsql: » (par exemple pgsql:host=database;port=5432;dbname=app;user=app;password=…).';
+if (null !== $cache && null !== ($raison = probleme_dsn_du_cache($cache))) {
+    $problemes['APP_CACHE_DSN'] = $raison;
 }
 
 $adresse_publique = valeur('DEFAULT_URI');
-if (null !== $adresse_publique && 1 === preg_match('~^https://~i', $adresse_publique) && '' === trim(getenv('SYMFONY_TRUSTED_PROXIES') ?: '')) {
+if (null !== $adresse_publique && 1 !== preg_match('~^https?://\S+$~i', $adresse_publique)) {
+    $problemes['DEFAULT_URI'] = 'doit être l\'adresse publique du site, commençant par http:// ou https://, sans espace.';
+}
+
+// Les proxys de confiance : une liste séparée par des virgules ; les éléments vides ne comptent pas.
+$proxys = array_values(array_filter(array_map('trim', explode(',', getenv('SYMFONY_TRUSTED_PROXIES') ?: '')), static fn (string $proxy): bool => '' !== $proxy));
+foreach ($proxys as $proxy) {
+    if (1 === preg_match('~/\s*0+$~', $proxy)) {
+        $problemes['SYMFONY_TRUSTED_PROXIES'] = 'contient un sous-réseau « /0 » : toutes les adresses seraient de confiance, et n\'importe quel visiteur choisirait son adresse IP '
+            .'par X-Forwarded-For. Donnez l\'adresse ou le sous-réseau exact du proxy (par exemple 172.18.0.0/16).';
+        break;
+    }
+}
+if (null !== $adresse_publique && 1 === preg_match('~^https://~i', $adresse_publique) && [] === $proxys && !isset($problemes['SYMFONY_TRUSTED_PROXIES'])) {
     $problemes['SYMFONY_TRUSTED_PROXIES'] = 'est vide alors que DEFAULT_URI est en https : un proxy est devant le conteneur, et Symfony doit le savoir. '
         .'Donnez l\'adresse ou le sous-réseau exact du proxy (par exemple 172.18.0.0/16), jamais une valeur large comme 0.0.0.0/0.';
 }

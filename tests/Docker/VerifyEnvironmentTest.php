@@ -79,6 +79,72 @@ class VerifyEnvironmentTest extends TestCase
         yield 'https avec un sous-réseau' => ['https://court.example', '172.18.0.0/16', 0];
         yield 'https avec une adresse' => ['https://court.example', '10.0.0.5', 0];
         yield 'http avec un proxy' => ['http://court.example', '10.0.0.5', 0];
+        yield 'https, seulement des virgules' => ['https://court.example', ',', 1];
+        yield 'https, virgules et espaces' => ['https://court.example', ' , ', 1];
+        yield 'https avec deux proxys' => ['https://court.example', '10.0.0.5, 172.18.0.0/16', 0];
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function wideProxies(): iterable
+    {
+        yield 'IPv4 entier' => ['0.0.0.0/0'];
+        yield 'IPv6 entier' => ['::/0'];
+        yield 'dans une liste' => ['10.0.0.5,0.0.0.0/0'];
+        yield 'avec des espaces' => ['10.0.0.5 , ::/0 '];
+        yield 'autre adresse en /0' => ['10.0.0.0/0'];
+        yield 'zéros multiples' => ['0.0.0.0/00'];
+    }
+
+    #[DataProvider('wideProxies')]
+    public function testAProxyThatTrustsEveryAddressIsRefusedInHttpAndInHttps(string $proxies): void
+    {
+        foreach (['http://court.example', 'https://court.example'] as $uri) {
+            [$code, $error] = $this->verify(['DEFAULT_URI' => $uri, 'SYMFONY_TRUSTED_PROXIES' => $proxies]);
+
+            $this->assertSame(1, $code, $uri);
+            $this->assertStringContainsString('SYMFONY_TRUSTED_PROXIES', $error);
+            $this->assertStringContainsString('/0', $error);
+        }
+    }
+
+    public function testASubnetThatEndsWithZeroButIsNotZeroIsAccepted(): void
+    {
+        [$code, $error] = $this->verify(['SYMFONY_TRUSTED_PROXIES' => '10.0.0.0/8,172.16.0.0/12,fd00::/8']);
+
+        $this->assertSame(0, $code, $error);
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function badValues(): iterable
+    {
+        yield 'DEFAULT_URI en espaces' => ['DEFAULT_URI', '   '];
+        yield 'DEFAULT_URI sans schéma' => ['DEFAULT_URI', 'court.example'];
+        yield 'DEFAULT_URI avec une espace devant' => ['DEFAULT_URI', ' https://court.example'];
+        yield 'DEFAULT_URI ftp' => ['DEFAULT_URI', 'ftp://court.example'];
+        yield 'DATABASE_URL mysql' => ['DATABASE_URL', 'mysql://app:x@database:3306/app'];
+        yield 'DATABASE_URL sqlite' => ['DATABASE_URL', 'sqlite:///var/data.db'];
+    }
+
+    #[DataProvider('badValues')]
+    public function testAVariableOfTheWrongKindIsRefused(string $name, string $value): void
+    {
+        [$code, $error] = $this->verify([$name => $value]);
+
+        $this->assertSame(1, $code, $error);
+        $this->assertStringContainsString($name, $error);
+    }
+
+    public function testBothPostgresSchemesAreAccepted(): void
+    {
+        foreach (['postgresql://app:x@database:5432/app', 'postgres://app:x@database:5432/app'] as $url) {
+            [$code, $error] = $this->verify(['DATABASE_URL' => $url]);
+
+            $this->assertSame(0, $code, $error);
+        }
     }
 
     #[DataProvider('proxies')]
@@ -203,6 +269,22 @@ class VerifyEnvironmentTest extends TestCase
         yield 'adresse de base' => ['postgresql://app:x@database/app', 1];
         yield 'redis' => ['redis://cache', 1];
         yield 'majuscules' => ['PGSQL:host=database', 1];
+        yield 'sans mot de passe (PGPASSWORD)' => ['pgsql:host=database;port=5432;dbname=app;user=app', 0];
+        yield 'avec sslmode' => ['pgsql:host=database;port=5432;dbname=app;user=app;sslmode=require', 0];
+        yield 'arobase et pourcentage bruts' => ['pgsql:host=database;dbname=app;user=app;password=p@ss%rd', 0];
+        yield 'mot de passe coupé par un point-virgule' => ['pgsql:host=database;dbname=app;user=app;password=abc;MORCEAUSECRET', 1];
+        yield 'morceau qui ressemble à un paramètre' => ['pgsql:host=database;dbname=app;user=app;password=abc;x=y', 1];
+        yield 'morceau qui redéfinit l\'hôte' => ['pgsql:host=database;dbname=app;user=app;password=abc;host=autre', 1];
+        yield 'morceau qui redéfinit le mot de passe' => ['pgsql:host=database;dbname=app;user=app;password=abc;password=x', 1];
+        yield 'paramètre répété' => ['pgsql:host=database;host=autre;dbname=app', 1];
+        yield 'paramètre inconnu' => ['pgsql:host=database;options=-c search_path=x', 1];
+        yield 'espace dans une valeur' => ['pgsql:host=database;dbname=app;user=app;password=a b', 1];
+        yield 'apostrophe dans une valeur' => ['pgsql:host=database;dbname=app;user=app;password=\'ab\'', 1];
+        yield 'barre oblique inverse' => ['pgsql:host=database;dbname=app;user=app;password=a\\b', 1];
+        yield 'segment vide final' => ['pgsql:host=database;dbname=app;', 1];
+        yield 'rien après pgsql:' => ['pgsql:', 1];
+        yield 'seulement une espace' => ['pgsql: ', 1];
+        yield 'valeur vide' => ['pgsql:host=;dbname=app', 1];
     }
 
     #[DataProvider('cacheDsns')]
@@ -214,7 +296,13 @@ class VerifyEnvironmentTest extends TestCase
         if (1 === $expected) {
             $this->assertStringContainsString('APP_CACHE_DSN', $error);
             $this->assertStringContainsString('pgsql:', $error);
-            $this->assertStringNotContainsString($dsn, $error);
+            $this->assertStringContainsString('PGPASSWORD', $error);
+            if (strlen($dsn) > 8) {
+                $this->assertStringNotContainsString($dsn, $error);
+            }
+            foreach (['MORCEAUSECRET', 'abc', 'p@ss', 'autre'] as $fragment) {
+                $this->assertStringNotContainsString($fragment, $error, 'Aucun morceau de la valeur n\'est cité.');
+            }
         }
     }
 
