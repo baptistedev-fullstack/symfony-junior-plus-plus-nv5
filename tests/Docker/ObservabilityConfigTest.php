@@ -314,7 +314,7 @@ class ObservabilityConfigTest extends TestCase
         foreach ($this->promQl() as $title => $expressions) {
             preg_match_all('/\[([^\]]+)\]/', implode("\n", $expressions), $matches);
             foreach ($matches[1] as $window) {
-                $this->assertSame('$__rate_interval', $window, $title);
+                $this->assertContains($window, ['$__rate_interval', '$__interval'], $title);
             }
         }
     }
@@ -336,7 +336,27 @@ class ObservabilityConfigTest extends TestCase
         $expressions = $this->promQl();
 
         $this->assertStringContainsString('frankenphp_worker_queue_depth', $expressions["File d'attente"][0]);
-        $this->assertStringStartsWith('clamp_max(sum(frankenphp_busy_workers), scalar(sum(frankenphp_total_workers)))', $expressions['Workers occupés / total'][0]);
+        $this->assertStringStartsWith('clamp_max(', $expressions['Workers occupés / total'][0]);
+    }
+
+    /**
+     * Une base figée ne se voit d'abord que sur ces deux panneaux. Sans maximum, une panne de deux minutes tombe entre deux points sur 24 h.
+     */
+    public function testTheWorkerGaugesShowTheHighestValueBetweenTwoPoints(): void
+    {
+        foreach (["File d'attente", 'Workers occupés / total'] as $title) {
+            foreach ($this->promQl()[$title] as $expression) {
+                preg_match_all('/frankenphp_\w+/', $expression, $gauges);
+                preg_match_all('/max_over_time\((frankenphp_\w+)\[\$__interval\]\)/', $expression, $maxima);
+                $this->assertNotEmpty($gauges[0]);
+                $this->assertSame($gauges[0], $maxima[1], $title);
+            }
+
+            // Une mesure toutes les 5 secondes : une fenêtre de 5 secondes pourrait être vide, donc afficher un faux zéro.
+            $panels = array_column($this->panels(), null, 'title');
+            $this->assertSame('10s', $panels[$title]['interval'] ?? null, $title);
+        }
+        $this->assertStringContainsString('scrape_interval: 5s', $this->file('observabilite/prometheus.yaml'));
     }
 
     public function testEveryMeasureShowsZeroWithoutTraffic(): void
