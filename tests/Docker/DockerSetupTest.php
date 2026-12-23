@@ -129,7 +129,7 @@ class DockerSetupTest extends TestCase
             'OTEL_METRICS_EXPORTER=none',
             'OTEL_LOGS_EXPORTER=none',
             'OTEL_PROPAGATORS=none',
-            'OTEL_TRACES_SAMPLER=traceidratio',
+            'OTEL_TRACES_SAMPLER=parentbased_traceidratio',
             'OTEL_TRACES_SAMPLER_ARG=1',
             'OTEL_SERVICE_NAME=raccourcisseur',
         ] as $setting) {
