@@ -128,8 +128,17 @@ final class ProductionSite
             // L'échec du test reste le message utile.
             $logs = $failure->getMessage();
         }
-        $logs = str_replace([(string) $this->environment['APP_SECRET'], (string) $this->environment['POSTGRES_PASSWORD']], '[masqué]', $logs);
-        (new Filesystem())->dumpFile(self::ROOT.'/var/e2e/conteneurs.log', $logs);
+        (new Filesystem())->dumpFile(self::ROOT.'/var/e2e/conteneurs.log', self::mask($logs, [(string) $this->environment['APP_SECRET'], (string) $this->environment['POSTGRES_PASSWORD']]));
+    }
+
+    /**
+     * Remplace les secrets et les cookies de session, comme « masquer » dans tests/commun.sh.
+     *
+     * @param list<string> $secrets
+     */
+    public static function mask(string $logs, array $secrets): string
+    {
+        return (string) preg_replace('/PHPSESSID=[\w,%-]+/', 'PHPSESSID=[masqué]', str_replace($secrets, '[masqué]', $logs));
     }
 
     private function checkItAnswers(): void

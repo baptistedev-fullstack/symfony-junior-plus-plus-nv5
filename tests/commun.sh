@@ -19,12 +19,39 @@ set -u
 exec 3>&2
 export LC_ALL=C
 
+# Les secrets du lancement sont remplacés par « [masqué] » : en CI, le message de « echec » et les journaux gardés sont publics. Ils ne valent plus rien
+# une fois les conteneurs supprimés, mais un journal ne doit pas apprendre à en publier. Comparaison à la lettre, sans expression régulière.
+masquer() {
+  MASQUES="${APP_SECRET:-}
+${POSTGRES_PASSWORD:-}
+${MEMBER_PASSWORD:-}
+${mdp:-}
+${mdp_url:-}" awk '
+    BEGIN { nombre = split(ENVIRON["MASQUES"], secrets, "\n") }
+    {
+      ligne = $0
+      for (i = 1; i <= nombre; i++) {
+        if (secrets[i] == "") continue
+        debut = ""
+        while (position = index(ligne, secrets[i])) {
+          debut = debut substr(ligne, 1, position - 1) "[masqué]"
+          ligne = substr(ligne, position + length(secrets[i]))
+        }
+        ligne = debut ligne
+      }
+      gsub(/PHPSESSID=[A-Za-z0-9,%-]+/, "PHPSESSID=[masqué]", ligne)
+      print ligne
+    }'
+}
+
 echec() {
-  echo "ÉCHEC : $1" >&2
-  shift
-  for ligne in "$@"; do
-    echo "  $ligne" >&2
-  done
+  {
+    echo "ÉCHEC : $1"
+    shift
+    for ligne in "$@"; do
+      echo "  $ligne"
+    done
+  } | masquer >&2
   exit 1
 }
 
@@ -119,31 +146,6 @@ supprimer_projets() {
   done
   reste="$(restes)" || { echo "docker n'a pas répondu : impossible de vérifier ce qui reste." >&2; return 1; }
   [ -z "$reste" ] || { echo "$reste" >&2; return 1; }
-}
-
-# Les secrets du lancement sont remplacés par « [masqué] » : en CI, ce qu'un script affiche ou garde après un échec est public. Ils ne valent plus rien
-# une fois les conteneurs supprimés, mais un journal ne doit pas apprendre à en publier. Comparaison à la lettre, sans expression régulière.
-masquer() {
-  MASQUES="${APP_SECRET:-}
-${POSTGRES_PASSWORD:-}
-${MEMBER_PASSWORD:-}
-${mdp:-}
-${mdp_url:-}" awk '
-    BEGIN { nombre = split(ENVIRON["MASQUES"], secrets, "\n") }
-    {
-      ligne = $0
-      for (i = 1; i <= nombre; i++) {
-        if (secrets[i] == "") continue
-        debut = ""
-        while (position = index(ligne, secrets[i])) {
-          debut = debut substr(ligne, 1, position - 1) "[masqué]"
-          ligne = substr(ligne, position + length(secrets[i]))
-        }
-        ligne = debut ligne
-      }
-      gsub(/PHPSESSID=[A-Za-z0-9,%-]+/, "PHPSESSID=[masqué]", ligne)
-      print ligne
-    }'
 }
 
 garder_journaux() {
@@ -311,20 +313,35 @@ attendre_base() {
 
 # Les connexions ouvertes à la base par le site.
 connexions_du_site() {
-  sql "SELECT count(*) FROM pg_stat_activity WHERE datname = 'app' AND usename = 'app' AND pid <> pg_backend_pid()"
+  sql "SELECT count(*) FROM pg_stat_activity WHERE datname = 'app' AND usename = 'app' AND application_name <> 'psql'"
+}
+
+# attendre_compte <nombre> <ce qui manque> <requête SQL> : la requête compte au moins ce nombre, dix secondes au plus.
+attendre_compte() {
+  depart=$SECONDS
+  until compte="$(sql "$3")" && [ "$compte" -ge "$1" ]; do
+    [ $((SECONDS - depart)) -lt 10 ] || echec "après 10 secondes, il manque : $2" "attendu : $1" "reçu    : ${compte:-rien}"
+  done
 }
 
 # ouvrir_connexions <nombre> <adresse d'un lien> : autant de workers ont une connexion ouverte à la base. Pose $ouvertes.
-# Un verrou de trois secondes sur les liens retient les visiteurs ensemble : chacun occupe son propre worker, que la machine soit lente ou rapide. Sans
-# lui, sous Linux, trois à cinq workers suffisaient à servir des centaines de redirections à huit de front.
+# Un verrou sur les liens retient les visiteurs jusqu'à ce que la base les voie tous attendre : chacun occupe alors son propre worker, que la machine
+# soit lente ou rapide. Sans lui, sous Linux, trois à cinq workers suffisaient à servir des centaines de redirections à huit de front.
 ouvrir_connexions() {
-  sql "BEGIN; LOCK TABLE link; SELECT pg_sleep(3); COMMIT" > /dev/null &
+  le_verrou="FROM pg_locks WHERE relation = 'link'::regclass AND mode = 'AccessExclusiveLock' AND granted"
+  sql "BEGIN; LOCK TABLE link; SELECT pg_sleep(60)" > /dev/null 2>&1 &
   verrou=$!
-  sleep 1
-  seq 1 "$1" | xargs -P "$1" -I{} curl --silent --max-time 15 ${curl_options[@]+"${curl_options[@]}"} --output /dev/null "$2"
-  wait "$verrou" || echec "le verrou sur les liens a échoué."
+  attendre_compte 1 "le verrou sur les liens" "SELECT count(*) $le_verrou"
+  seq 1 "$1" | xargs -P "$1" -I{} curl --silent --max-time 15 ${curl_options[@]+"${curl_options[@]}"} --output /dev/null "$2" &
+  visiteurs=$!
+  attendre_compte "$1" "$1 workers retenus par le verrou, chacun avec sa connexion (FrankenPHP lance deux workers par processeur)" \
+    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND application_name <> 'psql'"
+  # Fermer la session qui dort rend le verrou. Elle finit donc toujours en erreur.
+  sql "SELECT pg_terminate_backend(pid) $le_verrou" > /dev/null || echec "le verrou sur les liens n'a pas pu être rendu."
+  wait "$verrou"
+  wait "$visiteurs" || echec "des visiteurs retenus par le verrou n'ont pas eu de réponse."
   ouvertes="$(connexions_du_site)"
-  [ "$ouvertes" -ge "$1" ] || echec "les workers n'ont pas ouvert assez de connexions à la base (FrankenPHP en lance deux par processeur : il en faut $1)" "connexions : $ouvertes"
+  [ "$ouvertes" -ge "$1" ] || echec "les workers n'ont pas gardé leur connexion à la base" "attendu : $1" "reçu    : $ouvertes"
 }
 
 # -- HTTP : curl avec un fichier de cookies par session. $statut, et les fichiers « entetes » et « corps » du dossier de travail.

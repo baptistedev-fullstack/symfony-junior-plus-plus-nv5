@@ -8,9 +8,9 @@ on:
 permissions:
   contents: read
 
-# Sur main, une exécution à la fois, dans l'ordre des commits : sinon, la plus ancienne pourrait finir la dernière et reprendre l'étiquette
-# latest. Une exécution en cours n'y est jamais interrompue ; si plusieurs attendent, GitHub ne garde que la plus récente. Sur une pull
-# request, un nouvel envoi remplace le précédent.
+# Sur main, une exécution à la fois. Une exécution en cours n'y est jamais interrompue ; si plusieurs attendent, GitHub ne garde que la plus
+# récente. Cela n'empêche pas de relancer plus tard une ancienne exécution : c'est l'étape qui envoie latest qui protège cette étiquette.
+# Sur une pull request, un nouvel envoi remplace le précédent.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -239,11 +239,13 @@ jobs:
       - name: Lancer les tests dans l'image de développement
         run: docker compose run --rm -T app php bin/phpunit
 
+      # Deux à quatre minutes chacun. Au bout de quinze, « timeout » arrête le script, qui a encore deux minutes pour garder ses journaux : le délai
+      # du job, lui, n'en laisserait que quelques secondes.
       - name: Vérifier l'image de production
-        run: bash tests/verifier-image.sh nv5-prod
+        run: timeout --kill-after=2m 15m bash tests/verifier-image.sh nv5-prod
 
       - name: Vérifier les pannes dans le tableau de bord
-        run: bash tests/verifier-pannes.sh nv5-prod
+        run: timeout --kill-after=2m 15m bash tests/verifier-pannes.sh nv5-prod
 
       # Pour la suite « e2e » : les tests tournent sur le runner, avec son Chrome, contre l'image de production.
       - name: Installer PHP
@@ -314,15 +316,16 @@ jobs:
           overwrite: true
 
       # Les scripts et la suite e2e ont déjà écrit les journaux de leurs conteneurs ; il reste ceux du développement.
+      # cancelled() : GitHub annule un job qui dépasse son délai, ce que failure() ne voit pas.
       - name: Garder les journaux du développement
-        if: failure()
+        if: failure() || cancelled()
         run: |
           mkdir -p "$VERIF_JOURNAUX"
           docker compose --profile app logs --no-color > "$VERIF_JOURNAUX/developpement.log"
 
       # Téléchargeables par tous sur un dépôt public : ni les scripts ni la suite e2e n'y écrivent de secret (CiWorkflowTest).
       - name: Garder les journaux et les captures
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: journaux-et-captures
@@ -369,17 +372,32 @@ jobs:
           [ "$id" = "$TESTED_ID" ] || { echo "::error::image chargée : $id ; image testée : $TESTED_ID ; magasin : $(docker info --format '{{.Driver}}')"; exit 1; }
           echo "Image testée retrouvée : $id"
           docker tag "$TESTED_ID" "$IMAGE:sha-${GITHUB_SHA::7}"
-          docker tag "$TESTED_ID" "$IMAGE:latest"
 
       - name: Se connecter à GHCR
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
-      # Trois essais au plus par étiquette, 15 secondes d'écart ; trois échecs font échouer le job. latest en dernier : elle ne bouge que si
-      # sha-… est arrivée. La boucle est essayée avec un faux docker par tests/verifier-envoi.sh (job quality).
-      - name: Envoyer l'image
-        run: bash tests/envoyer-image.sh "$IMAGE:sha-${GITHUB_SHA::7}" "$IMAGE:latest"
+      # Trois essais au plus par étiquette, 15 secondes d'écart ; trois échecs font échouer le job. La boucle est essayée avec un faux docker par
+      # tests/verifier-envoi.sh (job quality).
+      - name: Envoyer l'image du commit
+        run: bash tests/envoyer-image.sh "$IMAGE:sha-${GITHUB_SHA::7}"
+
+      # latest suit la tête de main. Relancer l'exécution d'un ancien commit envoie donc son étiquette sha-…, sans toucher à latest. La tête est relue
+      # ici, juste avant l'envoi, sans identifiants : le dépôt est public. Si elle ne peut pas être lue, le job échoue et latest ne bouge pas.
+      - name: Envoyer latest si le commit est la tête de main
+        env:
+          # Un échec, plutôt qu'une question à laquelle personne ne répondra.
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          head="$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" refs/heads/main | cut -f 1)" || { echo "::error::la tête de main n'a pas pu être lue"; exit 1; }
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::la tête de main est illisible : « $head »"; exit 1; }
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            docker tag "$IMAGE:sha-${GITHUB_SHA::7}" "$IMAGE:latest"
+            bash tests/envoyer-image.sh "$IMAGE:latest"
+          else
+            echo "::notice::main est à $head : latest n'est pas envoyée pour $GITHUB_SHA"
+          fi
 
       - name: Se déconnecter de GHCR
         if: always()

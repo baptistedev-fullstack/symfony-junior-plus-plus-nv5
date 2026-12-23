@@ -6,6 +6,7 @@
          colors="true"
          failOnDeprecation="true"
          failOnNotice="true"
+         failOnSkipped="true"
          failOnWarning="true"
          bootstrap="tests/bootstrap.php"
          defaultTestSuite="Project Test Suite"
