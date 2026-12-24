@@ -73,6 +73,8 @@ dc_mdp() {
 exiger_outils docker curl awk od openssl pkill
 
 # Un échec de connexion venu « derrière un proxy » : tentative_proxy <email> <adresse du visiteur dans X-Forwarded-For>.
+# Si le proxy est de confiance, le site se croit en https : l'origine en http est alors refusée par la protection CSRF, avant le mot de passe.
+# L'essai compte quand même dans la limite de connexion, la seule chose regardée ici.
 # Le cookie de session posé par la réponse est renvoyé à la main (curl ne rend pas un cookie Secure sur une connexion http).
 # Résultat : $cookie_pose (l'en-tête Set-Cookie de la réponse au formulaire), et la page de connexion qui suit dans le fichier « corps ».
 tentative_proxy() {

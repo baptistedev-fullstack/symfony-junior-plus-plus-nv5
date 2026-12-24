@@ -128,7 +128,7 @@ Sans la seconde ligne, le conteneur **refuse de démarrer**. Il aurait sinon mar
 - Jamais `0.0.0.0/0` : n'importe qui pourrait alors choisir l'adresse IP qu'il déclare. Le conteneur refuse cette valeur.
 - Le proxy doit **remplacer** les en-têtes `X-Forwarded-*` reçus du visiteur, pas les compléter.
 
-Le comportement derrière un proxy est essayé par l'étape 10 de [tests/verifier-image.sh](../tests/verifier-image.sh), avec des en-têtes envoyés par `curl`. Aucun vrai proxy HTTPS n'a été installé.
+Le comportement derrière un proxy est essayé par l'étape 10 de [tests/verifier-image.sh](../tests/verifier-image.sh), avec des en-têtes envoyés par `curl`. La connexion, la création d'un lien et la redirection ont aussi été essayées à la main derrière un vrai proxy HTTPS ; la CI ne rejoue pas cet essai.
 
 ## Les en-têtes de protection
 

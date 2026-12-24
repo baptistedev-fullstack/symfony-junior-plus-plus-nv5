@@ -18,17 +18,17 @@ docker  construit → essaie → exporte ──┘       charge → compare → 
 
 **La limite de cette preuve** : l'empreinte dépend aussi de la façon dont Docker range ses images. Il a deux « magasins » (classique et containerd), et la même image a un identifiant différent dans chacun. Si GitHub en changeait entre les deux jobs, `publish` s'arrêterait à tort, sans rien publier. Relancer l'exécution entière suffirait.
 
-## Ce qui est mesuré, et ce qui ne l'est pas
+## Ce qui est mesuré
 
-À l'écriture de cette page, le workflow n'a pas encore tourné sur GitHub. Ses étapes ont été rejouées une par une, avec les mêmes commandes, sur Docker 28 sous Linux (arm64) :
+[La première exécution sur GitHub](https://github.com/baptistedev-fullstack/symfony-junior-plus-plus-nv5/actions/runs/51529504759), le 24 décembre 2026, sur une machine Linux `amd64` :
 
-| Étape rejouée | Résultat |
+| Étape | Résultat |
 |---|---|
-| Tout le job `quality` | vert, 95,33 % des lignes couvertes, pour un seuil de 90 % |
-| `verifier-image.sh`, `verifier-pannes.sh` | verts, 2 minutes et 3 minutes 45 environ |
-| Exporter, charger, comparer, envoyer vers un registre local | l'identifiant reçu est celui de l'image testée ; une image faussée est refusée |
+| Tout le job `quality` | vert, 1 minute environ, 95,33 % des lignes couvertes, pour un seuil de 90 % |
+| `verifier-image.sh`, `verifier-pannes.sh` | verts, 2 minutes et 3 minutes 30 environ |
+| Tout le job `docker`, tests de navigateur compris | vert, 9 minutes 30 environ |
 
-Pas encore prouvé : l'ensemble sur un processeur `amd64`, celui des machines de GitHub ; les tests de navigateur sous Linux ; l'envoi réel sur GHCR.
+Une demande de fusion n'exécute pas `publish`. Ses étapes ont donc été essayées à part, avant la première fusion, avec un registre local : l'identifiant reçu est celui de l'image testée, et une image faussée est refusée. Les envois réels se lisent dans [la liste des exécutions](https://github.com/baptistedev-fullstack/symfony-junior-plus-plus-nv5/actions).
 
 ## Les réglages communs
 
