@@ -1,0 +1,209 @@
+# L'observabilité, facultative, par-dessus la production :
+#   docker compose -f compose.prod.yaml -f compose.observabilite.yaml up -d --wait
+# puis http://127.0.0.1:3000 (Grafana, tableau de bord « Exploitation »).
+#
+# Deux variables, en plus de celles de compose.prod.yaml :
+#   GRAFANA_PORT  le port de Grafana sur 127.0.0.1 (3000 par défaut) ;
+#   SYSLOG_SUBNET_PREFIX  les trois premiers nombres du petit réseau où Alloy reçoit les journaux (10.213.87 par défaut, donc 10.213.87.0/29). À
+#                 changer si ces adresses servent déjà : Docker refuse alors de créer le réseau (« Pool overlaps with other one »).
+#
+# Lancez toujours la pile entière. « up -d app » seul, avec les deux fichiers, ne crée pas le réseau « journaux » : le site marche, mais Docker enverrait
+# ses lignes de journal par la route par défaut de la machine, en clair.
+#
+# Le site ne dépend d'aucun de ces services : il démarre et répond sans eux. Aucun ne reçoit le socket de Docker, qui donnerait accès à
+# toute la machine. Aucun n'a besoin d'Internet une fois son image téléchargée, et aucun n'envoie de statistiques.
+
+# Le même durcissement que le site : lecture seule, aucune capacité Linux, un utilisateur sans privilège. Les données vont dans des volumes.
+x-durci: &durci
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  app:
+    environment:
+      OTEL_PHP_AUTOLOAD_ENABLED: "true"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+    # C'est Docker, et non le conteneur, qui envoie : il ne connaît pas le nom « alloy », d'où son adresse. En UDP, le site n'attend jamais Alloy,
+    # mais une ligne peut se perdre, et celles écrites pendant un arrêt d'Alloy le sont ; « docker compose logs app » marche toujours.
+    # Pas de port publié sur 127.0.0.1 : après un arrêt d'Alloy, Docker Desktop perdait aussi tous les journaux suivants.
+    logging:
+      driver: syslog
+      options:
+        syslog-address: "udp://${SYSLOG_SUBNET_PREFIX:-10.213.87}.2:1514"
+        syslog-format: rfc5424micro
+        tag: raccourcisseur
+
+  prometheus:
+    <<: *durci
+    # prom/prometheus:v3.17.0
+    image: prom/prometheus@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    command:
+      - --config.file=/etc/prometheus/prometheus.yaml
+      - --storage.tsdb.path=/prometheus
+      # La première limite atteinte l'emporte : l'âge seul ne borne pas la place prise sur le disque.
+      - --storage.tsdb.retention.time=24h
+      - --storage.tsdb.retention.size=1GB
+      # Grafana est sans compte : un visiteur peut demander n'importe quel calcul. Ces trois bornes refusent les plus lourds et font attendre les
+      # autres. Le tableau de bord sur 24 h lit 0,5 million de points au plus par courbe, en 2 secondes.
+      - --query.timeout=10s
+      - --query.max-concurrency=4
+      - --query.max-samples=2000000
+      - --log.level=warn
+      # Tempo écrit ici les durées par route.
+      - --web.enable-remote-write-receiver
+      # exemplar-storage : garde la trace donnée en exemple avec chaque durée.
+      # created-timestamp-zero-ingestion : un compteur qui naît part de zéro. Sans elle, la première 5xx ou le premier plantage d'un worker
+      # ne se verrait pas : la série apparaît avec la valeur 1, et Prometheus ne voit aucune hausse.
+      - --enable-feature=exemplar-storage,created-timestamp-zero-ingestion
+    # Dernier recours si les bornes ci-dessus ne suffisent pas : le conteneur est arrêté puis relancé, la machine n'est pas étouffée.
+    mem_limit: 512m
+    volumes:
+      - ./observabilite/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
+      - prometheus_data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--output-document=/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  loki:
+    <<: *durci
+    # grafana/loki:3.7.11
+    image: grafana/loki@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./observabilite/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki_data:/loki
+    healthcheck:
+      test: ["CMD", "/usr/bin/loki", "-health"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
+  tempo:
+    <<: *durci
+    # grafana/tempo:3.1.2
+    image: grafana/tempo@sha256:9864b014568ad47fb5e8aab0a7b177c93fd4c0de73d80b2d7375a17cf0b0a731
+    command: ["-target=all", "-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ./observabilite/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo_data:/var/tempo
+    healthcheck:
+      test: ["CMD", "/tempo", "-health"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
+  alloy:
+    <<: *durci
+    # grafana/alloy:v1.23.0
+    image: grafana/alloy@sha256:b209f37fad4426ba7ce4bc9911a5b4db3d369502543558845c7d3699fd48fb74
+    # L'utilisateur « alloy » de l'image, qui démarre en root sans cette ligne.
+    user: "473:473"
+    command: ["run", "--disable-reporting", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
+    networks:
+      default:
+      journaux:
+        ipv4_address: "${SYSLOG_SUBNET_PREFIX:-10.213.87}.2"
+    volumes:
+      - ./observabilite/config.alloy:/etc/alloy/config.alloy:ro
+      - alloy_data:/var/lib/alloy/data
+    healthcheck:
+      # L'image n'a ni curl ni wget : bash ouvre la connexion.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/12345 && printf 'GET /-/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # Grafana ne joint pas les trois sources lui-même : ce Caddy ne laisse passer que les lectures. Voir observabilite/Caddyfile.
+  sources:
+    <<: *durci
+    # caddy:2.11.9-alpine
+    image: caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    # Un identifiant sans compte connu, comme pour le site : l'image démarre en root sans cette ligne.
+    user: "10001:10001"
+    networks: [default, grafana]
+    volumes:
+      - ./observabilite/Caddyfile:/etc/caddy/Caddyfile:ro
+    tmpfs:
+      # Caddy y pose un verrou au démarrage, même sans certificat à garder.
+      - /data:uid=10001,gid=10001,size=1m
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "3100"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    depends_on: [prometheus, loki, tempo]
+
+  grafana:
+    <<: *durci
+    # grafana/grafana:13.4.1
+    image: grafana/grafana@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
+    environment:
+      # Un en-tête Host autre que 127.0.0.1 ne reçoit aucune donnée. Sans ce contrôle, une page web pourrait faire pointer son propre nom de
+      # domaine vers 127.0.0.1 (rebinding DNS), puis lire les journaux et les traces. http://localhost renvoie donc vers 127.0.0.1.
+      GF_SERVER_DOMAIN: 127.0.0.1
+      GF_SERVER_ENFORCE_DOMAIN: "true"
+      GF_SERVER_ROOT_URL: "http://127.0.0.1:${GRAFANA_PORT:-3000}/"
+      # Sans compte : acceptable parce que le port n'est ouvert que sur 127.0.0.1. Le visiteur (Viewer) ne modifie ni les tableaux ni les
+      # sources, et ne lit que ce que laisse passer « sources ». Il peut encore écrire dans la base de Grafana des liens courts et son
+      # historique de requêtes : sans effet sur le reste. VIEWERS_CAN_EDIT lui ouvre la page Explore, où s'affichent les traces et les
+      # journaux. Grafana dit ce réglage déprécié et conseille le rôle Editor, qui peut créer et modifier des tableaux, et que Grafana déprécie
+      # aussi pour un visiteur sans compte. Aucun compte admin n'est créé, et les deux façons de se connecter sont coupées.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_VIEWERS_CAN_EDIT: "true"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      GF_USERS_DEFAULT_LANGUAGE: fr-FR
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/tableaux/exploitation.json
+      # Rien vers Internet : ni statistiques, ni recherche de mises à jour, ni actualités, ni greffon téléchargé (Prometheus, Loki et Tempo
+      # sont déjà dans l'image).
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_ANALYTICS_FEEDBACK_LINKS_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PLUGINS_PLUGIN_ADMIN_ENABLED: "false"
+      GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED: "true"
+      # Les mesures de Grafana lui-même (/metrics) : personne ne les lit.
+      GF_METRICS_ENABLED: "false"
+      GF_LOG_LEVEL: warn
+    # Son propre réseau : Loki, Tempo et Prometheus n'y sont pas.
+    networks: [grafana]
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - ./observabilite/grafana/sources.yaml:/etc/grafana/provisioning/datasources/sources.yaml:ro
+      - ./observabilite/grafana/tableaux.yaml:/etc/grafana/provisioning/dashboards/tableaux.yaml:ro
+      - ./observabilite/grafana/exploitation.json:/etc/grafana/tableaux/exploitation.json:ro
+      - grafana_data:/var/lib/grafana
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "4", "--output", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+    depends_on: [sources]
+
+networks:
+  grafana:
+  # Pour l'adresse fixe d'Alloy, qui y est seul. Un réseau à part, et non « default » : le changer obligerait Compose à recréer celui de la
+  # production, et le site tomberait quand on ajoute ou retire l'observabilité.
+  journaux:
+    ipam:
+      config:
+        - subnet: "${SYSLOG_SUBNET_PREFIX:-10.213.87}.0/29"
+
+volumes:
+  prometheus_data:
+  loki_data:
+  tempo_data:
+  alloy_data:
+  grafana_data:

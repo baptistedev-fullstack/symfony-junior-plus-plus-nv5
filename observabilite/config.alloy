@@ -1,0 +1,169 @@
+// Alloy reçoit les journaux et les traces du site, les nettoie, puis les range : journaux dans Loki, traces dans Tempo.
+
+logging {
+	level = "warn"
+}
+
+// --- Journaux -------------------------------------------------------------------------------------------------------------------------
+
+// Docker envoie chaque ligne du site en syslog. Alloy n'a donc pas accès à l'API de Docker, qui montrerait les secrets de tous les
+// conteneurs de la machine.
+loki.source.syslog "site" {
+	listener {
+		address                = "0.0.0.0:1514"
+		protocol               = "udp"
+		use_incoming_timestamp = true
+
+		// Docker coupe une ligne tous les 16 Kio (recollée plus bas). Le défaut (8 Kio) perdrait la fin de chaque morceau.
+		max_message_length = 65000
+	}
+	relabel_rules = loki.relabel.site.rules
+	forward_to    = [loki.process.site.receiver]
+}
+
+// Une seule étiquette, « service_name » : l'option « tag » du journal dans compose.observabilite.yaml.
+loki.relabel "site" {
+	forward_to = []
+
+	rule {
+		source_labels = ["__syslog_message_app_name"]
+		target_label  = "service_name"
+	}
+}
+
+// L'identifiant de trace devient une métadonnée de la ligne, pas une étiquette : une étiquette créerait un flux par requête.
+// Deux formes : « "trace_id":"…" » (Symfony) et « "X-Trace-Id":["…"] » (journal d'accès de Caddy). Il est lu dans le texte et non dans le
+// JSON : il est retrouvé même si un morceau de la ligne s'est perdu en route.
+loki.process "site" {
+	// Une ligne longue (une adresse de 6 000 caractères, une grosse erreur SQL) arrive en morceaux de 16 Kio, et l'identifiant est dans le
+	// dernier, loin du message : on les recolle. Toute vraie ligne commence par « {"level": » (Caddy) ou « {"message": » (Symfony).
+	stage.multiline {
+		firstline     = `^\{"(?:level|message)":`
+		max_wait_time = "1s"
+	}
+
+	stage.replace {
+		expression = `(\n)`
+		replace    = ""
+	}
+
+	stage.regex {
+		expression = `"(?:trace_id":|X-Trace-Id":\[)"(?P<trace_id>[0-9a-f]{32})"`
+	}
+
+	stage.structured_metadata {
+		values = { trace_id = "" }
+	}
+
+	forward_to = [loki.write.loki.receiver]
+}
+
+loki.write "loki" {
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}
+
+// --- Traces ---------------------------------------------------------------------------------------------------------------------------
+
+otelcol.receiver.otlp "site" {
+	http {
+		endpoint = "0.0.0.0:4318"
+	}
+
+	output {
+		traces = [otelcol.processor.attributes.visiteur.input]
+	}
+}
+
+// Rien du visiteur dans les traces : ni navigateur, ni chaîne de requête. Les suivants ne sont pas écrits par les paquets actuels ; une mise
+// à jour pourrait le faire.
+otelcol.processor.attributes "visiteur" {
+	action {
+		key    = "user_agent.original"
+		action = "delete"
+	}
+
+	// L'adresse complète, avec ce qui suit « ? ». url.scheme, server.address, server.port et url.path disent le reste.
+	action {
+		key    = "url.full"
+		action = "delete"
+	}
+
+	action {
+		key    = "url.query"
+		action = "delete"
+	}
+
+	action {
+		key    = "client.address"
+		action = "delete"
+	}
+
+	action {
+		key    = "network.peer.address"
+		action = "delete"
+	}
+
+	action {
+		pattern = "^http\\.request\\.header\\."
+		action  = "delete"
+	}
+
+	action {
+		pattern = "^http\\.response\\.header\\."
+		action  = "delete"
+	}
+
+	output {
+		traces = [otelcol.processor.transform.textes_libres.input]
+	}
+}
+
+// Ce que le composant précédent ne voit pas : la ressource, les événements du span et son statut. Les textes libres d'une erreur y sont.
+// exception.type reste, et le journal garde le détail : on le retrouve par trace_id. Les attributs d'un lien entre spans et ceux de la
+// bibliothèque (scope) ne sont pas filtrés : le site n'y écrit rien du visiteur.
+// Le nom du span porte la méthode HTTP envoyée par le visiteur, n'importe quel mot. Tempo en fait une étiquette de ses mesures : une méthode
+// inconnue prend un nom fixe, sinon un robot créerait autant de séries qu'il invente de méthodes.
+otelcol.processor.transform "textes_libres" {
+	error_mode = "propagate"
+
+	trace_statements {
+		context    = "resource"
+		statements = [
+			"delete_matching_keys(attributes, \"^(user_agent[.]original|url[.](full|query)|client[.]address|network[.]peer[.]address|exception[.](message|stacktrace)|http[.](request|response)[.]header[.].*)$\")",
+		]
+	}
+
+	trace_statements {
+		context    = "span"
+		statements = [
+			"set(name, \"méthode inconnue\") where kind == SPAN_KIND_SERVER and not IsMatch(name, \"^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)( |$)\")",
+			"set(status.message, \"\")",
+			"delete_matching_keys(attributes, \"^(user_agent[.]original|url[.](full|query)|client[.]address|network[.]peer[.]address|exception[.](message|stacktrace)|http[.](request|response)[.]header[.].*)$\")",
+		]
+	}
+
+	trace_statements {
+		context    = "spanevent"
+		statements = [
+			"delete_matching_keys(attributes, \"^(user_agent[.]original|url[.](full|query)|client[.]address|network[.]peer[.]address|exception[.](message|stacktrace)|http[.](request|response)[.]header[.].*)$\")",
+		]
+	}
+
+	output {
+		traces = [otelcol.processor.batch.tempo.input]
+	}
+}
+
+otelcol.processor.batch "tempo" {
+	output {
+		traces = [otelcol.exporter.otlphttp.tempo.input]
+	}
+}
+
+otelcol.exporter.otlphttp "tempo" {
+	client {
+		endpoint = "http://tempo:4318"
+	}
+}

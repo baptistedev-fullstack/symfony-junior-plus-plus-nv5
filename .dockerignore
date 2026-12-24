@@ -1,0 +1,16 @@
+.git
+# Aucune clé ni valeur locale dans l'image : ni .env.local, ni les clés de déchiffrement des secrets.
+.env.local*
+.env.*.local*
+**/*.decrypt.private*
+config/secrets/**/*.decrypt.private.php
+var
+vendor
+drivers
+assets/vendor
+public/assets
+.phpunit.cache
+.php-cs-fixer.cache
+# Copies numérotées d'iCloud (« .env.local 3 », « LICENSE 2 »…) : un nom qui finit autrement échapperait aux règles ci-dessus.
+**/* [0-9]*
+**/.DS_Store

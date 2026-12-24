@@ -1,0 +1,63 @@
+monolog:
+    channels: # To see all channels, run bin/console debug:autowiring logger
+        - deprecation # Deprecations are logged in the dedicated "deprecation" channel when it exists
+
+when@dev:
+    monolog:
+        handlers:
+            main:
+                type: stream
+                path: "%kernel.logs_dir%/%kernel.environment%.log"
+                level: debug
+                channels: ["!event"]
+            console:
+                type: console
+                process_psr_3_messages: false
+                channels: ["!event", "!doctrine", "!console"]
+
+when@test:
+    monolog:
+        handlers:
+            main:
+                type: fingers_crossed
+                action_level: error
+                handler: nested
+                excluded_http_codes: [404, 405]
+                channels: ["!event"]
+            nested:
+                type: stream
+                path: "%kernel.logs_dir%/%kernel.environment%.log"
+                level: debug
+            # Les tests lisent le journal ici (Monolog\Handler\TestHandler, public dans config/services.yaml).
+            recorder:
+                type: service
+                id: Monolog\Handler\TestHandler
+
+when@prod:
+    monolog:
+        handlers:
+            # Un flux direct : une 4xx (« warning » en Symfony 8.2) s'écrit même si aucune erreur ne suit.
+            main:
+                type: stream
+                path: php://stderr
+                level: warning
+                formatter: monolog.formatter.json
+                # Ni « deprecation » (son propre gestionnaire, plus bas), ni « security » (juste en dessous).
+                channels: ["!deprecation", "!security"]
+            # Les erreurs du canal « security » restent au journal, seules : à ce niveau, aucun message ne porte l'adresse d'un membre
+            # (« User was reloaded from a user provider » et les autres sont en debug et en info).
+            security:
+                type: stream
+                path: php://stderr
+                level: error
+                channels: [security]
+                formatter: monolog.formatter.json
+            console:
+                type: console
+                process_psr_3_messages: false
+                channels: ["!event", "!doctrine"]
+            deprecation:
+                type: stream
+                channels: [deprecation]
+                path: php://stderr
+                formatter: monolog.formatter.json

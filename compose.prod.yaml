@@ -1,0 +1,96 @@
+# L'image de production, utilisable seule : `docker compose -f compose.prod.yaml up -d` (ce fichier n'a pas besoin des sources).
+# Ne pas confondre avec compose.yaml, le développement (projet « junior-plus-plus-nv5 »). Celui-ci a son propre nom de projet : ses
+# volumes ne se mélangent pas à ceux du développement.
+#
+# Variables, à passer par l'environnement (un fichier .env hors du dépôt, par exemple) :
+#   APP_SECRET         obligatoire : au moins 32 octets tirés au hasard (openssl rand -hex 32) ;
+#   POSTGRES_PASSWORD  obligatoire : le mot de passe de la base. Mettez-y des lettres et des chiffres (openssl rand -hex 24) : il est
+#                      repris tel quel dans l'adresse de la base. Avec un caractère spécial (@ % / ? #), donnez aussi PROD_DATABASE_URL, où il est
+#                      encodé (%40 pour @). Jamais de $ : Compose y lit le nom d'une variable et coupe la valeur ;
+#   IMAGE              l'image à lancer (par défaut, la dernière publiée) ;
+#   APP_PORT           le port du site sur 127.0.0.1 (8080 par défaut) ;
+#   SITE_URL           l'adresse publique du site, sans barre finale (http://127.0.0.1:8080 par défaut) ;
+#   SYMFONY_TRUSTED_PROXIES  OBLIGATOIRE derrière un proxy : avec SITE_URL en https, le conteneur refuse de démarrer sans elle. L'image ne
+#                      parle que HTTP, le proxy fait le HTTPS. Sans elle, Symfony voit l'adresse du proxy pour tous les visiteurs : la limite
+#                      de tentatives de connexion par adresse IP devient commune à tous, et le cookie de session est posé sans « Secure ».
+#                      Donnez l'adresse ou le sous-réseau exact du proxy, JAMAIS une valeur large comme 0.0.0.0/0 (n'importe qui pourrait alors
+#                      choisir son adresse IP par X-Forwarded-For). Le proxy doit REMPLACER les en-têtes X-Forwarded-* reçus du visiteur ;
+#   FRANKENPHP_CONFIG  facultative : « worker ./public/index.php » si elle est absente.
+# Les variables DATABASE_URL et DEFAULT_URI de l'image ne portent pas ce nom ici (PROD_… et SITE_URL) : Compose lit le
+# fichier .env du dépôt, qui contient celles du développement, et les aurait prises pour des valeurs de production.
+name: junior-plus-plus-nv5-prod
+
+x-environnement: &environnement
+  APP_SECRET: "${APP_SECRET:?APP_SECRET est obligatoire : au moins 32 octets tirés au hasard, par exemple openssl rand -hex 32}"
+  DATABASE_URL: "${PROD_DATABASE_URL:-postgresql://app:${POSTGRES_PASSWORD}@database:5432/app?serverVersion=16&charset=utf8}"
+  DEFAULT_URI: "${SITE_URL:-http://127.0.0.1:${APP_PORT:-8080}}"
+  # Sans valeur : absente du conteneur tant qu'elle n'est pas définie dans l'environnement de la machine.
+  SYMFONY_TRUSTED_PROXIES:
+  # « - » et non « :- » : une valeur vide (le mode classique de FrankenPHP) est gardée. Même défaut que le Dockerfile.
+  FRANKENPHP_CONFIG: "${FRANKENPHP_CONFIG-worker ./public/index.php}"
+
+# Lecture seule, aucune capacité Linux, aucune élévation de privilèges. Ce que le serveur écrit va dans des dossiers en mémoire, au nom de
+# l'utilisateur de l'image (10001) : les fichiers temporaires, les réglages et données de Caddy, et le cache
+# système de Symfony (var/cache/prod/pools : les analyses DQL des pages d'un membre, par exemple), vide à chaque démarrage et rempli à
+# l'usage. Le reste de var/, dont le conteneur compilé, est en lecture seule. tests/verifier-image.sh vérifie par docker diff que
+# l'application n'écrit nulle part ailleurs.
+x-durci: &durci
+  image: "${IMAGE:-ghcr.io/baptistedev-fullstack/symfony-junior-plus-plus-nv5:latest}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs:
+    - /tmp:mode=1777,uid=10001,gid=10001,size=64m
+    - /data:uid=10001,gid=10001,size=16m
+    - /config:uid=10001,gid=10001,size=16m
+    - /app/var/cache/prod/pools:uid=10001,gid=10001,mode=700,size=32m
+
+services:
+  database:
+    restart: unless-stopped
+    # Épinglée par digest (l'index multi-architecture) ; l'étiquette est postgres:16-alpine.
+    image: postgres@sha256:20edbde7749f822887a1a022ad526fde0a47d6b2be9a8364433605cf65099416
+    environment:
+      POSTGRES_DB: app
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD est obligatoire : le mot de passe de la base}"
+    healthcheck:
+      # -h 127.0.0.1 : par le réseau (TCP). Sans lui, pg_isready répond par le socket pendant l'initialisation d'un volume neuf,
+      # avant l'ouverture du port : « migrate » partirait trop tôt.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-d", "app", "-U", "app"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    volumes:
+      - database_data:/var/lib/postgresql/data:rw
+
+  # La migration : même image, une seule fois, avant le site. Jamais au démarrage du site.
+  migrate:
+    <<: *durci
+    command: ["php", "bin/console", "doctrine:migrations:migrate", "--no-interaction"]
+    restart: "no"
+    environment: *environnement
+    depends_on:
+      database:
+        condition: service_healthy
+
+  app:
+    <<: *durci
+    restart: unless-stopped
+    ports:
+      # 127.0.0.1 seulement. Le port 9180 (/metrics) n'est pas publié : il se lit depuis le réseau de Compose.
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    environment: *environnement
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "4", "--output", "/dev/null", "http://127.0.0.1:8080/sante/vivant"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  database_data:

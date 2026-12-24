@@ -1,0 +1,45 @@
+# Les trois sources de Grafana et leurs liens : mesure -> trace, trace -> journaux, journal -> trace.
+# Les adresses passent par « sources » (observabilite/Caddyfile), qui ne laisse passer que les lectures.
+# « $$ » écrit un « $ » : sans le doubler, Grafana y chercherait une variable d'environnement.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    url: http://sources:9090
+    isDefault: true
+    jsonData:
+      timeInterval: 5s
+      # Un point (exemplar) de la courbe des durées par route ouvre sa trace.
+      exemplarTraceIdDestinations:
+        - name: traceID
+          datasourceUid: tempo
+          urlDisplayLabel: Voir la trace
+
+  - name: Loki
+    uid: loki
+    type: loki
+    url: http://sources:3100
+    jsonData:
+      derivedFields:
+        # La métadonnée posée par Alloy, qui vaut pour les lignes de Symfony, celles de Caddy et les lignes coupées.
+        - name: Trace
+          matcherType: label
+          matcherRegex: trace_id
+          datasourceUid: tempo
+          url: "$${__value.raw}"
+          urlDisplayLabel: Voir la trace
+
+  - name: Tempo
+    uid: tempo
+    type: tempo
+    url: http://sources:3200
+    jsonData:
+      tracesToLogsV2:
+        datasourceUid: loki
+        # Le journal d'accès est écrit après la fin de la requête.
+        spanStartTimeShift: -1m
+        spanEndTimeShift: 1m
+        customQuery: true
+        query: '{service_name="raccourcisseur"} | trace_id="$${__trace.traceId}"'

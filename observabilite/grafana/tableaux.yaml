@@ -1,0 +1,9 @@
+# Le tableau de bord vient du dépôt : Grafana le relit au démarrage. Une modification faite dans Grafana ne peut pas l'écraser.
+apiVersion: 1
+
+providers:
+  - name: raccourcisseur
+    type: file
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/tableaux

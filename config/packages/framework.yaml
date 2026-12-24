@@ -2,9 +2,13 @@
 # see https://symfony.com/doc/current/reference/configuration/framework.html
 framework:
     secret: '%env(APP_SECRET)%'
+    default_locale: fr
 
     # Note that the session will be started ONLY if you read or write from it.
+    # Les sessions sont dans PostgreSQL (PdoSessionHandler, config/services.yaml) : le conteneur ne garde rien.
+    # La table sessions est créée par la migration, jamais à la volée.
     session:
+        handler_id: Symfony\Component\HttpFoundation\Session\Storage\Handler\PdoSessionHandler
         isolate_attributes: true
 
     #esi: true

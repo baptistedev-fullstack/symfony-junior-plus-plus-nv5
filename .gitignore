@@ -10,3 +10,26 @@
 /var/
 /vendor/
 ###< symfony/framework-bundle ###
+
+###> symfony/asset-mapper ###
+/public/assets/
+/assets/vendor/
+###< symfony/asset-mapper ###
+
+###> friendsofphp/php-cs-fixer ###
+/.php-cs-fixer.php
+/.php-cs-fixer.cache
+###< friendsofphp/php-cs-fixer ###
+
+###> phpunit/phpunit ###
+/phpunit.xml
+/.phpunit.cache/
+###< phpunit/phpunit ###
+
+.DS_Store
+
+# chromedriver, installé par « vendor/bin/bdi detect drivers » (tests/E2E).
+/drivers/
+
+# Toujours en dernière ligne : ignore toutes les clés de déchiffrement.
+/config/secrets/**/*.decrypt.private.php

@@ -1,0 +1,48 @@
+# Le passage obligé entre Grafana et les trois sources : il ne laisse passer que des lectures.
+#
+# Grafana transmet n'importe quelle adresse à ses sources, sans compte. Or « GET /ingester/shutdown » arrête Loki, et une page web peut
+# déclencher un GET vers 127.0.0.1 comme elle charge une image. Ici, liste fermée : un chemin inconnu reçoit une 403.
+#
+# L'adresse est comparée telle qu'elle part vers la source ({http.request.uri}, sans rien décoder). Le contrôle « path » de Caddy la nettoie
+# d'abord (« // », « /../ », « %2f », majuscules) : si la source la comprenait autrement, un chemin interdit pourrait passer.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+(lecture) {
+	handle @lecture {
+		reverse_proxy {args[0]}
+	}
+	handle {
+		respond 403
+	}
+}
+
+# Loki. « label/…/values » : un nom d'étiquette, sans barre ni point au début.
+:3100 {
+	@lecture {
+		method GET POST
+		vars_regexp {http.request.uri} ^/loki/api/v1/(?:query|query_range|labels|label/[A-Za-z_][\w.-]*/values|series|tail|index/(?:stats|volume|volume_range)|detected_labels|detected_fields|detected_field/[A-Za-z_][\w.-]*/values|patterns)(?:\?|$)
+	}
+	import lecture loki:3100
+}
+
+# Tempo.
+:3200 {
+	@lecture {
+		method GET
+		vars_regexp {http.request.uri} ^/api/(?:echo|(?:v2/)?traces/[0-9a-fA-F]{1,32}|search|(?:v2/)?search/tags|(?:v2/)?search/tag/[A-Za-z_][\w.:-]*/values|metrics/query|metrics/query_range|status/buildinfo)(?:\?|$)
+	}
+	import lecture tempo:3200
+}
+
+# Prometheus.
+:9090 {
+	@lecture {
+		method GET POST
+		vars_regexp {http.request.uri} ^/api/v1/(?:query|query_range|query_exemplars|labels|label/[A-Za-z_]\w*/values|series|metadata|rules|status/buildinfo)(?:\?|$)
+	}
+	import lecture prometheus:9090
+}

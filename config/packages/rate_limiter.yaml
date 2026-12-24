@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=../schema.json
+rate_limiter:
+    # Vingt liens par heure et par membre (LinkController, #[RateLimit]). Fenêtre glissante : pas de rafale à chaque heure pile.
+    link_creation:
+        policy: sliding_window
+        limit: 20
+        interval: '1 hour'
+        # Pas de composant Lock : les compteurs sont dans PostgreSQL et une course ne laisse passer qu'un lien de plus.
+        lock_factory: null

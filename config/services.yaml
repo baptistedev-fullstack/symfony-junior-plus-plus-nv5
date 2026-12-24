@@ -21,3 +21,55 @@ services:
 
     # add more service definitions when explicit configuration is needed
     # please note that last definitions always *replace* previous ones
+
+    # Les sessions sont dans la table « sessions » de PostgreSQL, lue par DATABASE_URL (la table vient de la migration : le gestionnaire
+    # ne la crée pas). Une connexion à part, ouverte au premier besoin ; le verrou de session est pris dans une transaction.
+    Symfony\Component\HttpFoundation\Session\Storage\Handler\PdoSessionHandler:
+        arguments:
+            - '%env(DATABASE_URL)%'
+
+    # AssetMapper télécharge (importmap:install, importmap:update) et interroge GitHub (importmap:audit) par un seul client, ce service.
+    # Le client de GitHub (config/packages/http_client.yaml) ne porte le jeton que pour https://api.github.com/advisories : les autres
+    # requêtes passent par lui sans jeton. Si Symfony renomme ce service, cet alias reste défini mais plus personne ne le lit : aucune
+    # erreur, et l'audit redevient anonyme. AssetMapperTokenTest le voit, car il lit le client que l'auditeur a réellement reçu.
+    asset_mapper.http_client: '@github_advisories.client'
+
+when@test:
+    services:
+        # Les pages d'erreur des visiteurs, et non celle des développeurs, pendant les tests.
+        App\Tests\Support\VisitorErrorPageListener:
+            autoconfigure: true
+
+        # Les requêtes des commandes importmap (GitHub, jsDelivr) sont notées au lieu d'aller sur le réseau : AssetMapperTokenTest.
+        App\Tests\Support\RecordingHttpClient:
+            decorates: http_client.transport
+            arguments: ['@.inner']
+        test.asset_mapper.importmap.auditor:
+            alias: asset_mapper.importmap.auditor
+            public: true
+
+        # Sous test, le noyau garde une session factice : le gestionnaire PostgreSQL n'est jamais appelé par une requête. StorageTest le
+        # demande donc lui-même (d'où public). Il vise la base de test, celle de la connexion de Doctrine : DATABASE_URL, elle, n'a pas
+        # le suffixe « _test ».
+        Symfony\Component\HttpFoundation\Session\Storage\Handler\PdoSessionHandler:
+            public: true
+            factory: ['App\Tests\Support\TestSessionHandlerFactory', 'create']
+            arguments: ['@database_connection']
+
+        # Ce que les tests de la redirection regardent. Le journal des erreurs (monolog.yaml, gestionnaire « recorder ») : la redirection
+        # doit y laisser le code du lien, jamais sa destination. Le compteur de requêtes SQL : la liste des liens n'en envoie pas une par
+        # lien. Le compteur de clics est public pour qu'un test lui substitue un compteur qui échoue.
+        Monolog\Handler\TestHandler:
+            public: true
+        App\Tests\Support\QueryLogger:
+            public: true
+        App\Tests\Support\QueryLoggerMiddleware:
+            class: Doctrine\DBAL\Logging\Middleware
+            arguments: ['@App\Tests\Support\QueryLogger']
+            tags: ['doctrine.middleware']
+        App\Link\ClickCounter:
+            autowire: true
+            public: true
+        App\Link\LinkResolver:
+            autowire: true
+            public: true

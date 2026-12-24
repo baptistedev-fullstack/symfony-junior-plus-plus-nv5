@@ -1,0 +1,11 @@
+# Prometheus : les mesures du site, lues toutes les 5 secondes. Celles des durées par route arrivent de Tempo (écriture distante).
+# La durée de conservation est une option de démarrage : voir compose.observabilite.yaml.
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+
+scrape_configs:
+  - job_name: raccourcisseur
+    static_configs:
+      # Le port 9180 n'est pas publié : il se lit seulement depuis le réseau de Compose.
+      - targets: ["app:9180"]

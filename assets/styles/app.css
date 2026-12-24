@@ -1,0 +1,98 @@
+:root {
+    --ink: #1a2433;
+    --muted: #465061;
+    --bg: #f6f8fb;
+    --card: #ffffff;
+    --line: #c3cdd9;
+    --accent: #0b4f9c;
+    --accent-dark: #083c78;
+    --accent-ink: #ffffff;
+    --head: #1a2433;
+    --head-ink: #ffffff;
+    --ok-bg: #e3f4e3;
+    --ok-line: #1c6b2a;
+    --err-bg: #fde8e8;
+    --err-line: #9b1c1c;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 1rem/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+main, .site-header nav { max-inline-size: 60rem; margin-inline: auto; padding: 1rem; }
+main:focus { outline: none; }
+
+.site-header { background: var(--head); color: var(--head-ink); }
+.site-header nav { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; align-items: center; padding-block: .75rem; }
+.site-header a, .site-header .member-name { color: var(--head-ink); }
+.site-header .brand { font-weight: 700; font-size: 1.1rem; text-decoration: none; }
+.site-header form { margin: 0 0 0 auto; }
+.site-header .login-link { margin-inline-start: auto; }
+.site-header button { background: transparent; color: var(--head-ink); border: 1px solid var(--head-ink); }
+.site-header button:hover { background: #ffffff; color: var(--head); }
+
+.skip { position: absolute; left: -999rem; background: var(--accent); color: var(--accent-ink); padding: .5rem 1rem; }
+.skip:focus { left: 0; top: 0; z-index: 10; }
+
+.visually-hidden { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+h1 { font-size: clamp(1.5rem, 5vw, 2rem); line-height: 1.2; margin: 1rem 0 .75rem; overflow-wrap: anywhere; }
+
+a { color: var(--accent); text-underline-offset: .15em; }
+a:focus-visible, button:focus-visible, input:focus-visible, main:focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+}
+.site-header a:focus-visible, .site-header button:focus-visible, .skip:focus-visible { outline-color: #ffffff; }
+
+button {
+    padding: .55rem 1rem;
+    border: 1px solid var(--accent);
+    border-radius: .4rem;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+}
+button:hover { background: var(--accent-dark); }
+
+label { display: block; font-weight: 600; margin-bottom: .25rem; }
+input {
+    max-inline-size: 100%;
+    padding: .55rem .7rem;
+    border: 1px solid #5d6878;
+    border-radius: .4rem;
+    background: #ffffff;
+    color: var(--ink);
+    font: inherit;
+}
+.field { margin-bottom: 1.1rem; }
+.field input { inline-size: 100%; max-inline-size: 40rem; }
+
+.flash, .form-errors { border-left: 4px solid var(--err-line); background: var(--err-bg); padding: .6rem .9rem; border-radius: .3rem; }
+.flash { margin: .5rem 0; }
+.flash-success { border-left-color: var(--ok-line); background: var(--ok-bg); }
+.form-errors { margin: 0 0 1rem; list-style: none; }
+.error-label { font-weight: 700; color: var(--err-line); }
+
+/* La liste des liens */
+.links { list-style: none; margin: 1.5rem 0; padding: 0; display: grid; gap: .75rem; }
+.link { background: var(--card); border: 1px solid var(--line); border-radius: .5rem; padding: .75rem 1rem; display: grid; gap: .25rem 1rem; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.link-short { font-weight: 700; overflow-wrap: anywhere; }
+.link-target { grid-column: 1; margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.link form { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
+.link-disabled { background: transparent; border-style: dashed; }
+.link-disabled .link-short { text-decoration: line-through; }
+.status { display: inline-block; padding: .05rem .6rem; border: 1px solid var(--muted); border-radius: 1rem; color: var(--muted); font-size: .9rem; }
+.empty { padding: 1rem; background: var(--card); border: 1px dashed var(--line); border-radius: .5rem; }
+.pagination { display: flex; gap: 1rem; align-items: center; }
+
+@media (prefers-reduced-motion: no-preference) {
+    button { transition: background-color .15s; }
+}
