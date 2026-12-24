@@ -96,7 +96,7 @@ class CiWorkflowTest extends TestCase
         ], $conditions, self::CLOSED_LIST);
     }
 
-    /** VERIF_ETAPES=1, par exemple, ne jouerait qu'une étape sur douze. */
+    /** VERIF_ETAPES=1, par exemple, ne jouerait qu'une étape sur treize. */
     public function testOnlyTheseVariablesAreSet(): void
     {
         $variables = [];

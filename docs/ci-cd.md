@@ -109,6 +109,7 @@ Lance l'image avec [compose.prod.yaml](../compose.prod.yaml), devant une vraie b
 | 10 | Derrière un proxy : cookie Secure, adresse du visiteur | Chaque visiteur garde sa propre limite de connexion, et un inconnu ne choisit pas son adresse IP |
 | 11 | Journaux : du JSON, rien du visiteur | Des journaux en JSON, sans rien du visiteur |
 | 12 | Traces actives : collecte qui reçoit, puis DNS muet | Traces actives : elles arrivent, et un DNS muet ne ralentit rien |
+| 13 | Sauvegarde, restauration, reprise | [`base.sh`](exploitation.md#sauvegarder-la-base) rend les liens et les clics d'avant une mauvaise mise à jour, puis ceux d'après |
 
 ### `tests/verifier-pannes.sh`
 

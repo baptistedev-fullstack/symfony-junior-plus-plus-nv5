@@ -32,19 +32,21 @@
 #      destination, ni chaîne de requête du visiteur ; aucun avertissement du cache, sauf quand son
 #      stockage échoue ; traces coupées par défaut : pas de X-Trace-Id ni de trace_id ;
 #  12. traces actives : avec une collecte qui reçoit, la trace de chaque réponse lui parvient et rien du Referer n'y est ; avec une collecte au
-#      nom inconnu et un DNS qui ne répond pas, 200 redirections sans une erreur, en moins d'une seconde chacune.
+#      nom inconnu et un DNS qui ne répond pas, 200 redirections sans une erreur, en moins d'une seconde chacune ;
+#  13. exploitation/base.sh, pour de vrai : une sauvegarde, puis un lien et des clics de plus, une table ajoutée et une autre renommée ; la restauration
+#      rend les liens et les clics d'avant, sur un site qui marche ; la reprise rend ceux d'après.
 #
 # Chaque contrôle est affiché. Le premier écart arrête le script (code 1) avec la valeur attendue et la valeur reçue. À la fin, même après
 # un échec ou Ctrl+C, il supprime ses conteneurs, ses volumes et ses réseaux, puis vérifie qu'il n'en reste rien.
 #
 # Variables : VERIF_PROJET (junior-plus-plus-nv5-verif et un suffixe), VERIF_ETAPES et VERIF_GARDER, décrites dans tests/commun.sh. Les étapes
-# 4 à 12 demandent la 3, les 6, 9, 11 et 12 aussi la 4.
+# 4 à 13 demandent la 3, les 6, 9, 11, 12 et 13 aussi la 4.
 # Compatible bash 3.2 (macOS) et bash 5. Demande docker compose 2.24 ou plus, curl, awk, od, openssl.
 
 cd "$(dirname "$0")/.." || exit 1
 # shellcheck source=tests/commun.sh
 . tests/commun.sh
-preparer_lancement junior-plus-plus-nv5-verif 12 "${1:-}"
+preparer_lancement junior-plus-plus-nv5-verif 13 "${1:-}"
 projet_mdp="$projet-mdp"
 projets="$projet $projet_mdp"
 fichiers_compose=(-f compose.prod.yaml)
@@ -761,7 +763,55 @@ if etape_jouee 12; then
   [ "$tentatives" -ge 1 ] || echec "aucun envoi n'a été tenté : la rapidité ne prouverait rien."
   echo "OK : $tentatives envois tentés et abandonnés, avec leur cause au journal"
   site="$site_principal"
+  # Ces deux sites sont connectés à la base : l'étape 13 ne pourrait pas la remplacer.
+  docker rm -f "$prefixe_run-traces" "$prefixe_run-muet" > /dev/null 2>&1
   fin_phase "12 traces actives" "$debut"
+fi
+
+# ---------------------------------------------------------------------------------------------------------- 13
+if etape_jouee 13; then
+  echo "== 13. Sauvegarde, restauration, reprise =="
+  debut=$SECONDS
+  [ -n "${code_lien:-}" ] || echec "l'étape 13 demande l'étape 4 (son lien est compté)."
+  # base <commande> [<argument>] : le script du dépôt, sur le projet de cet essai. Sa sortie va dans $sortie, son code dans $code_base.
+  base() {
+    sortie="$(PROJET="$projet" COMPOSE_PROJECT_NAME="$projet" COMPOSE_FILE=compose.prod.yaml SAUVEGARDES="$dossier/sauvegardes" bash exploitation/base.sh "$@" 2>&1 < /dev/null)"
+    code_base=$?
+  }
+  # compte <table des clics>
+  compte() {
+    sql "SELECT 'liens ' || (SELECT count(*) FROM link) || ', clics ' || (SELECT sum(clicks) FROM $1)"
+  }
+  relancer() {
+    borne 120 dc up -d --wait app > "$dossier/relance" 2>&1
+    code_relance=$?
+    apres_borne "$code_relance" "le démarrage du site" 120
+    [ "$code_relance" -eq 0 ] || echec "le site ne repart pas après « $1 »" "$(tail -n 5 "$dossier/relance")"
+  }
+  statut="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "$site/$code_lien")"
+  verifier "un clic de plus, pour ne pas compter zéro" 302 "$statut"
+  avant="$(compte daily_click)"
+  base sauvegarder
+  [ "$code_base" -eq 0 ] || echec "la sauvegarde a échoué" "$sortie"
+  verifier "un fichier de sauvegarde, et rien d'autre dans le dossier" 1 "$(ls -A "$dossier/sauvegardes" | wc -l | tr -d ' ')"
+  # Ce qu'une mauvaise mise à jour peut faire : le script compte les clics dans daily_click, qui n'existe plus.
+  sql "INSERT INTO link (code, target, active, owner_id, created_at) SELECT 'Apres22', 'https://example.org/apres', true, owner_id, now() FROM link WHERE code = '$code_lien'" > /dev/null
+  sql "UPDATE daily_click SET clicks = clicks + 3; CREATE TABLE ajoutee (link_id INT REFERENCES link (id)); ALTER TABLE daily_click RENAME TO clics_renommes" > /dev/null
+  apres="$(compte clics_renommes)"
+  [ "$avant" != "$apres" ] || echec "les données n'ont pas changé : la restauration ne prouverait rien." "$avant"
+  base restaurer "$(ls "$dossier"/sauvegardes/*.dump)"
+  [ "$code_base" -eq 0 ] || echec "la restauration a échoué" "$sortie"
+  gardee="$(sql "SELECT datname FROM pg_database WHERE datname LIKE 'app_avant_%'")"
+  verifier_contient "le script donne le nom de la base gardée" "${gardee:-aucune base gardée}" "$sortie"
+  verifier "après la restauration" "$avant" "$(compte daily_click)"
+  verifier "la table ajoutée depuis la sauvegarde" "" "$(sql "SELECT to_regclass('ajoutee')")"
+  relancer "restaurer"
+  statut="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "$site/$code_lien")"
+  verifier "le site, sur la base restaurée : une redirection" 302 "$statut"
+  base reprendre "$gardee"
+  [ "$code_base" -eq 0 ] || echec "la reprise a échoué" "$sortie"
+  verifier "après la reprise de la base gardée" "$apres" "$(compte clics_renommes)"
+  fin_phase "13 sauvegarde et restauration" "$debut"
 fi
 
 afficher_durees
