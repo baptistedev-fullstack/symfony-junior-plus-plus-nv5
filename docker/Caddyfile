@@ -53,6 +53,15 @@
 	}
 	request_header @referer_inutile -Referer
 
+	# Trois consignes au navigateur, sur toutes les réponses : ne pas deviner le type d'un fichier ; ne jamais afficher le site dans le cadre d'une
+	# autre page ; ne donner aux autres sites que le nom du nôtre, jamais l'adresse de la page. Pas « no-referrer » : le navigateur enverrait
+	# « Origin: null » avec nos formulaires, et la protection CSRF les refuserait.
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+
 	root /app/public
 	encode zstd br gzip
 	php_server

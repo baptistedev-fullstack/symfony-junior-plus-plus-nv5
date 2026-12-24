@@ -26,7 +26,7 @@ Trois dossiers portent le sujet de ce niveau : `docker/`, `observabilite/` et `s
 
 | Fichier | Rôle |
 |---|---|
-| [Caddyfile](../docker/Caddyfile) | Le serveur : port du site, port des mesures, journal filtré, attente d'un worker |
+| [Caddyfile](../docker/Caddyfile) | Le serveur : port du site, port des mesures, journal filtré, en-têtes de protection, attente d'un worker |
 | [entrypoint.sh](../docker/entrypoint.sh) | L'entrée du conteneur : contrôle, puis lance |
 | [verifier-environnement.php](../docker/verifier-environnement.php) | Refuse de démarrer si un réglage est dangereux ([fiche 2](formations/02-configurer-par-l-environnement.md)) |
 | [php-prod.ini](../docker/php-prod.ini) | Les réglages de PHP |

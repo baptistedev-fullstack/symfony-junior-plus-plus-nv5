@@ -85,6 +85,8 @@ Ce petit réseau utilise `10.213.87.0/29`. Trois limites :
 
 **Un caractère spécial dans le mot de passe de la base.** `POSTGRES_PASSWORD` est recopié tel quel dans l'adresse. Avec `@`, `%`, `/`, `?` ou `#`, donnez aussi `PROD_DATABASE_URL`, où il est encodé (`%40` pour `@`). Le plus simple est de l'éviter : des lettres et des chiffres suffisent.
 
+**Jamais de `$` dans `../raccourcisseur.env`.** Compose y lit le nom d'une variable : `ab$cd` devient `ab`, avec un simple avertissement (« The "cd" variable is not set »).
+
 **Changer `POSTGRES_PASSWORD` après coup ne marche pas** : PostgreSQL ne le lit qu'à la création de la base. Il faut aussi le changer dans PostgreSQL.
 
 ## Les variables du conteneur
@@ -127,6 +129,18 @@ Sans la seconde ligne, le conteneur **refuse de démarrer**. Il aurait sinon mar
 - Le proxy doit **remplacer** les en-têtes `X-Forwarded-*` reçus du visiteur, pas les compléter.
 
 Le comportement derrière un proxy est essayé par l'étape 10 de [tests/verifier-image.sh](../tests/verifier-image.sh), avec des en-têtes envoyés par `curl`. Aucun vrai proxy HTTPS n'a été installé.
+
+## Les en-têtes de protection
+
+Le [Caddyfile](../docker/Caddyfile) ajoute trois consignes pour le navigateur à toutes les réponses du site :
+
+| En-tête | Ce qu'il évite |
+|---|---|
+| `X-Content-Type-Options: nosniff` | Un fichier pris pour un autre type que le sien, un script par exemple |
+| `X-Frame-Options: DENY` | Une page étrangère qui affiche le site dans un cadre, pour faire cliquer à l'aveugle |
+| `Referrer-Policy: strict-origin-when-cross-origin` | L'adresse complète d'une page de membre envoyée au site suivant : il ne reçoit que le nom du raccourcisseur |
+
+**Limite** : pas de politique de contenu (`Content-Security-Policy`), qui dirait quels scripts ont le droit de tourner. Les scripts écrits dans la page par AssetMapper demandent un réglage à part.
 
 ## Le développement
 

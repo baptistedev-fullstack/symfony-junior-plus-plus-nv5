@@ -13,7 +13,8 @@
 #   1. l'utilisateur n'est pas root (UID 10001) ; ni composer, ni tests/, ni vendor/phpunit, ni src/DataFixtures, ni .env non vide ;
 #      rien de /app n'est modifiable par le groupe ou par tous ; l'exporteur de traces « protected » est connu du SDK ;
 #   2. sans APP_SECRET, puis avec la valeur du dépôt : refus, message clair, valeur non répétée ;
-#   3. démarre avec les seules variables documentées ; migration faite une fois, relancée sans effet ; seul le port 8080 est publié ;
+#   3. démarre avec les seules variables documentées ; migration faite une fois, relancée sans effet ; seul le port 8080 est publié ; les en-têtes
+#      de protection sont une seule fois sur une page, une feuille de style et une 404 (étape 4 : sur une redirection) ;
 #   4. un compte créé par la commande, la connexion, un lien créé, la redirection (302, sans cookie, clic compté, HEAD sans clic) ;
 #   5. le conteneur « app » supprimé puis recréé : la session et les compteurs de la limite de connexion sont gardés ;
 #   6. un essai en root, sans lecture seule, rejoue le parcours (connexion, liste, statistiques, redirection) : ce que l'application écrit dans
@@ -27,7 +28,8 @@
 #      limite de connexion et celle des créations de liens refusent toujours, sur des workers dont la connexion est morte.
 #  10. derrière un proxy (DEFAULT_URI en https) : refus de démarrer sans SYMFONY_TRUSTED_PROXIES (étape 2) ; avec un proxy de confiance, le
 #      cookie de session est Secure et la limite de connexion distingue deux visiteurs (X-Forwarded-For) ; la même requête venue d'une
-#      adresse qui n'est pas de confiance ne choisit pas son adresse IP : les deux visiteurs partagent une seule limite.
+#      adresse qui n'est pas de confiance ne choisit pas son adresse IP : les deux visiteurs partagent une seule limite. Un membre se connecte
+#      sous l'adresse publique en https ; le même envoi venu d'un autre site est refusé.
 #  11. les journaux : du JSON, une 404 en « warning » ; ni adresse IP, ni navigateur, ni Referer, ni cookie, ni email, ni mot de passe, ni
 #      destination, ni chaîne de requête du visiteur ; aucun avertissement du cache, sauf quand son
 #      stockage échoue ; traces coupées par défaut : pas de X-Trace-Id ni de trace_id ;
@@ -40,7 +42,7 @@
 # un échec ou Ctrl+C, il supprime ses conteneurs, ses volumes et ses réseaux, puis vérifie qu'il n'en reste rien.
 #
 # Variables : VERIF_PROJET (junior-plus-plus-nv5-verif et un suffixe), VERIF_ETAPES et VERIF_GARDER, décrites dans tests/commun.sh. Les étapes
-# 4 à 13 demandent la 3, les 6, 9, 11, 12 et 13 aussi la 4.
+# 4 à 13 demandent la 3, les 6 et 9 à 13 aussi la 4.
 # Compatible bash 3.2 (macOS) et bash 5. Demande docker compose 2.24 ou plus, curl, awk, od, openssl.
 
 cd "$(dirname "$0")/.." || exit 1
@@ -85,6 +87,24 @@ tentative_proxy() {
   cookie_pose="$(entete Set-Cookie)"
   curl --silent --max-time 15 --header 'X-Forwarded-Proto: https' --header "X-Forwarded-For: $2" --header "Cookie: ${cookie_pose%%;*}" \
     --output "$dossier/corps" "$site/connexion" || echec "GET /connexion derrière un proxy : curl a échoué."
+}
+
+# La connexion du membre, telle que le proxy de https://court.example la transmet : le nom du site (Host) et l'origine sont publics.
+# L'origine est celle du site d'où part le formulaire. Résultat : les en-têtes de la réponse. connexion_publique <origine>
+par_le_proxy=(--header 'Host: court.example' --header 'X-Forwarded-Proto: https' --header 'X-Forwarded-For: 203.0.113.20')
+connexion_publique() {
+  curl --silent --max-time 15 "${par_le_proxy[@]}" --output "$dossier/corps" "$site/connexion" || echec "GET /connexion sous l'adresse publique : curl a échoué."
+  jeton="$(champ _csrf_token)"
+  [ -n "$jeton" ] || echec "le jeton de la page de connexion est introuvable."
+  curl --silent --max-time 15 "${par_le_proxy[@]}" --header "Origin: $1" --dump-header "$dossier/entetes" --output /dev/null \
+    --data-urlencode "_username=$email" --data-urlencode "_password=$MEMBER_PASSWORD" --data-urlencode "_csrf_token=$jeton" "$site/connexion" \
+    || echec "POST /connexion sous l'adresse publique : curl a échoué."
+}
+
+# Les en-têtes de protection de docker/Caddyfile dans la dernière réponse, une seule fois chacun. verifier_protections <description>
+verifier_protections() {
+  verifier "$1 : en-têtes de protection" "referrer-policy: strict-origin-when-cross-origin x-content-type-options: nosniff x-frame-options: deny" \
+    "$(tr -d '\r' < "$dossier/entetes" | tr '[:upper:]' '[:lower:]' | grep -E '^(referrer-policy|x-content-type-options|x-frame-options):' | sort | paste -s -d ' ' -)"
 }
 
 # Un essai de connexion avec un mauvais mot de passe, qui peut tourner à côté d'autres : ses fichiers portent son numéro. Résultat dans
@@ -300,6 +320,15 @@ if etape_jouee 3; then
   verifier "/metrics n'existe pas sur le port du site" 404 "$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 "$site/metrics")"
   get "$dossier/jar0" /connexion
   verifier "pas d'en-tête X-Powered-By" "" "$(entete X-Powered-By)"
+  verifier_protections "une page"
+  feuille="$(sed -n 's/.*href="\(\/assets\/[^"]*\.css\)".*/\1/p' "$dossier/corps" | head -n 1)"
+  [ -n "$feuille" ] || echec "la feuille de style de la page de connexion est introuvable."
+  get "$dossier/jar0" "$feuille"
+  verifier "la feuille de style : statut et type" "200 text/css; charset=utf-8" "$statut $(entete Content-Type)"
+  verifier_protections "la feuille de style"
+  get "$dossier/jar0" /adresse/inconnue
+  verifier "une adresse inconnue" 404 "$statut"
+  verifier_protections "une page 404"
   fin_phase "3 démarrage et migration" "$debut"
 fi
 
@@ -329,6 +358,7 @@ if etape_jouee 4; then
   verifier "la redirection : Location" "$cible" "$(emplacement)"
   verifier_contient "la redirection : Cache-Control" "no-store" "$(entete Cache-Control)"
   verifier "la redirection : aucun cookie" "" "$(entete Set-Cookie)"
+  verifier_protections "la redirection"
   verifier "un clic compté" 1 "$(sql "SELECT COALESCE(sum(clicks), 0) FROM daily_click")"
   statut="$(curl --silent --max-time 15 --head --dump-header "$dossier/entetes" --output /dev/null --write-out '%{http_code}' "$site/$code_lien")"
   verifier "HEAD : redirige comme GET" 302 "$statut"
@@ -604,7 +634,7 @@ fi
 if etape_jouee 10; then
   echo "== 10. Derrière un proxy : cookie Secure, adresse du visiteur =="
   debut=$SECONDS
-  [ -n "$(dc ps -q app)" ] || echec "l'étape 10 demande l'étape 3 (le projet n'est pas démarré)."
+  [ -n "${email:-}" ] || echec "l'étape 10 demande l'étape 4 (son membre se connecte)."
   # a. Proxy de confiance (les sous-réseaux privés, dont celui de Docker) : X-Forwarded-For fait foi.
   SITE_URL=https://court.example SYMFONY_TRUSTED_PROXIES=private_ranges borne 240 dc up -d --force-recreate app > "$dossier/up" 2>&1 \
     || { code_borne=$?; cat "$dossier/up" >&2; apres_borne "$code_borne" "docker compose up app" 240; echec "docker compose up app a échoué (code $code_borne)."; }
@@ -618,6 +648,14 @@ if etape_jouee 10; then
   verifier_contient "proxy de confiance : le visiteur A est refusé au sixième essai" "Trop de tentatives de connexion échouées" "$(cat "$dossier/corps")"
   tentative_proxy "proxy-a@example.com" 203.0.113.8
   verifier_sans "proxy de confiance : le visiteur B (autre adresse, même email) n'est pas refusé" "Trop de tentatives" "$(cat "$dossier/corps")"
+  connexion_publique https://pirate.example
+  verifier "adresse publique : un envoi venu d'un autre site est refusé, même avec le bon mot de passe" "https://court.example/connexion" "$(emplacement)"
+  connexion_publique https://court.example
+  verifier "adresse publique : le membre est connecté" "https://court.example/liens" "$(emplacement)"
+  cookie_pose="$(entete Set-Cookie)"
+  verifier_contient "adresse publique : le cookie du membre est Secure" "; secure" "$(printf '%s' "$cookie_pose" | tr '[:upper:]' '[:lower:]')"
+  verifier "adresse publique : sa liste de liens" 200 \
+    "$(curl --silent --max-time 15 "${par_le_proxy[@]}" --header "Cookie: ${cookie_pose%%;*}" --output /dev/null --write-out '%{http_code}' "$site/liens")"
   # b. Une adresse qui n'est pas de confiance (le proxy déclaré n'est pas celui qui parle) : X-Forwarded-For est ignoré.
   SITE_URL=https://court.example SYMFONY_TRUSTED_PROXIES=203.0.113.1 borne 240 dc up -d --force-recreate app > "$dossier/up" 2>&1 \
     || { code_borne=$?; cat "$dossier/up" >&2; apres_borne "$code_borne" "docker compose up app" 240; echec "docker compose up app a échoué (code $code_borne)."; }
