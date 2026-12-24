@@ -27,19 +27,34 @@ class ProductionDatabaseScriptTest extends TestCase
         $files->dumpFile($this->directory.'/bin/docker', <<<'BASH'
             #!/usr/bin/env bash
             echo "$*" >> "$FAKE/calls"
+            [ -z "$FAKE_WARNING" ] || echo "$FAKE_WARNING" >&2
             case "$*" in
               "compose config --volumes") echo database_data ;;
               "compose config") printf 'name: %s\nservices:\n  app:\n    environment:\n      DATABASE_URL: %s\n' "$FAKE_PROJECT" "$FAKE_URL" ;;
               *" pg_dump "*) printf 'copie'; exit "$FAKE_DUMP" ;;
               *" pg_restore --file=/dev/null") cat > /dev/null; exit "$FAKE_READ" ;;
               *" pg_restore --data-only "*) echo "$FAKE_MIGRATIONS" ;;
+              *" pg_restore --list") echo '1; 1259 1 TABLE public link app' ;;
+              *"ALTER DATABASE"*) echo 0 > "$FAKE/clock"; exit "$FAKE_EXCHANGE" ;;
+              *"FROM pg_database"*)
+                # L'échange a eu lieu si le script a attendu plus longtemps que PostgreSQL n'en a mis à le finir.
+                [ -n "$FAKE_EXCHANGE_ENDS" ] || exit 1
+                [ "$(cat "$FAKE/clock")" -gt "$FAKE_EXCHANGE_ENDS" ] && echo fait || echo non ;;
               *" psql "*"count(*) FROM member"*) [ -n "$FAKE_COUNT" ] && echo "$FAKE_COUNT" ;;
               *" psql "*" --command "*) echo 1 ;;
-              *" psql "*) read -r question; echo "$FAKE_LOCK"; cat > /dev/null ;;
+              *" psql "*) read -r question; [ -z "$FAKE_LOCK" ] || echo "$FAKE_LOCK"; [ -z "$FAKE_LOCK_ERROR" ] || { echo "$FAKE_LOCK_ERROR" >&2; exit 2; }; cat > /dev/null ;;
               "volume ls "*) printf 'database_data\nloki_data\n' ;;
             esac
             BASH);
-        $files->chmod($this->directory.'/bin/docker', 0755);
+        // Les secondes entières passent sur une fausse horloge : aucun test n'attend pour de vrai.
+        $files->dumpFile($this->directory.'/bin/sleep', <<<'BASH'
+            #!/usr/bin/env bash
+            case "$1" in
+              *.*) exec /bin/sleep "$1" ;;
+              *) echo $(($(cat "$FAKE/clock" 2> /dev/null || echo 0) + $1)) > "$FAKE/clock" ;;
+            esac
+            BASH);
+        $files->chmod([$this->directory.'/bin/docker', $this->directory.'/bin/sleep'], 0755);
         $files->dumpFile($this->directory.'/sauvegardes/hier.dump', 'hier');
     }
 
@@ -135,6 +150,60 @@ class ProductionDatabaseScriptTest extends TestCase
         $this->assertStringNotContainsString('stop app', $this->calls());
     }
 
+    /** Un « $ » dans le fichier de réglages, par exemple : Compose le dit à chaque commande. */
+    public function testAWarningOfComposeIsNotAnotherOperation(): void
+    {
+        $warning = ['FAKE_WARNING' => 'level=warning msg="The \"cd\" variable is not set. Defaulting to a blank string."'];
+
+        $process = $this->script(['sauvegarder'], $warning);
+        $this->assertSame(0, $process->getExitCode(), $process->getErrorOutput());
+
+        // Un verrou vraiment occupé est toujours reconnu.
+        $process = $this->script(['sauvegarder'], $warning + ['FAKE_LOCK' => 'f']);
+        $this->assertSame(1, $process->getExitCode());
+        $this->assertStringContainsString('est en cours', $process->getErrorOutput());
+    }
+
+    public function testALockThatCannotBeAskedForSaysWhy(): void
+    {
+        $process = $this->script(['sauvegarder'], ['FAKE_LOCK' => '', 'FAKE_LOCK_ERROR' => 'FATAL:  sorry, too many clients already']);
+
+        $this->assertSame(1, $process->getExitCode());
+        $this->assertStringContainsString('too many clients already', $process->getErrorOutput());
+        $this->assertStringContainsString('le verrou n\'a pas pu être demandé', $process->getErrorOutput());
+        $this->assertStringNotContainsString('est en cours', $process->getErrorOutput());
+    }
+
+    public function testARefusedExchangeKeepsTheDatabase(): void
+    {
+        $process = $this->script(['restaurer', $this->directory.'/sauvegardes/hier.dump'], ['FAKE_EXCHANGE' => '1']);
+
+        $this->assertSame(1, $process->getExitCode());
+        $this->assertStringContainsString("La base n'a pas changé.", $process->getErrorOutput());
+        $this->assertStringContainsString('Le site est arrêté. Pour le relancer : docker compose up -d --wait', $process->getErrorOutput());
+        $this->assertStringContainsString('DROP DATABASE IF EXISTS app_restauree', substr($this->calls(), (int) strpos($this->calls(), 'ALTER DATABASE')));
+        $this->assertStringNotContainsString("C'est fait", $process->getOutput());
+    }
+
+    /** La réponse de PostgreSQL s'est perdue, et chacun des deux changements de nom prend presque ses 3 secondes. */
+    public function testAnExchangeThatEndsAfterItsAnswerWasLostIsNotDenied(): void
+    {
+        $process = $this->script(['reprendre', 'app_avant_1'], ['FAKE_EXCHANGE' => '137', 'FAKE_EXCHANGE_ENDS' => '6']);
+
+        $this->assertSame(1, $process->getExitCode());
+        $this->assertStringNotContainsString("La base n'a pas changé.", $process->getErrorOutput());
+        $this->assertMatchesRegularExpression('/L\'échange a eu lieu\. L\'ancienne base est gardée sous le nom app_avant_\d{8}_\d{6}_\d+\./', $process->getErrorOutput());
+    }
+
+    public function testAnExchangeNobodyCanCheckIsNotDecided(): void
+    {
+        $process = $this->script(['reprendre', 'app_avant_1'], ['FAKE_EXCHANGE' => '1', 'FAKE_EXCHANGE_ENDS' => '']);
+
+        $this->assertSame(1, $process->getExitCode());
+        $this->assertStringContainsString('PostgreSQL ne répond pas. Avant tout, cherchez si la base app_avant_', $process->getErrorOutput());
+        $this->assertStringNotContainsString("La base n'a pas changé.", $process->getErrorOutput());
+    }
+
     public function testAnotherProjectMustBeNamedOnPurpose(): void
     {
         $process = $this->script(['sauvegarder'], ['FAKE_PROJECT' => 'autre']);
@@ -177,6 +246,10 @@ class ProductionDatabaseScriptTest extends TestCase
             'FAKE_DUMP' => '0',
             'FAKE_READ' => '0',
             'FAKE_LOCK' => 't',
+            'FAKE_LOCK_ERROR' => '',
+            'FAKE_WARNING' => '',
+            'FAKE_EXCHANGE' => '0',
+            'FAKE_EXCHANGE_ENDS' => '1000',
             'FAKE_COUNT' => 'comptes 1',
             'FAKE_PROJECT' => self::PROJECT,
             'FAKE_MIGRATIONS' => "Version20261223105505\nVersion20270101000000",
