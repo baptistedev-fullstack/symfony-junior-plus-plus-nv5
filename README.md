@@ -173,6 +173,7 @@ Elles sont assumées à ce niveau. Chacune renvoie à l'endroit qui l'explique.
 - **Un redémarrage de la base se voit un peu.** Les redirections continuent sans erreur, mais un membre connecté peut recevoir une page d'erreur, puis être déconnecté. La limite de connexion par adresse email tient. Celle par adresse IP seule (25 échecs) peut laisser passer jusqu'à 25 essais de plus par worker. Voir [la fiche 3](docs/formations/03-classique-ou-worker.md#piège-1--la-connexion-morte).
 - **Une base figée bloque tout le site**, même les pages qui n'en ont pas besoin : les workers sont tous occupés à attendre. Voir [la fiche 3](docs/formations/03-classique-ou-worker.md#piège-4--tous-les-workers-attendent).
 - **La limite de création n'est pas verrouillée** : deux envois au même instant peuvent laisser passer un lien de plus. Les envois refusés comptent aussi : un membre qui se trompe souvent atteint la limite avec moins de 20 liens.
+- **La table du cache grossit** : les compteurs périmés des limites y restent jusqu'à ce que vous lanciez une commande. Voir [exploitation.md](docs/exploitation.md#vider-le-cache-périmé).
 - **En mode classique**, une collecte de traces en panne peut ralentir chaque réponse, jusqu'à 0,2 seconde environ. L'image tourne en mode worker, qui n'a pas ce défaut. Voir [la fiche 7](docs/formations/07-surveiller-sans-casser.md#ce-qui-reste-imparfait).
 
 **La surveillance**

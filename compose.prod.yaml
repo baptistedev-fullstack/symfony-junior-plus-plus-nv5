@@ -6,7 +6,7 @@
 #   APP_SECRET         obligatoire : au moins 32 octets tirés au hasard (openssl rand -hex 32) ;
 #   POSTGRES_PASSWORD  obligatoire : le mot de passe de la base. Mettez-y des lettres et des chiffres (openssl rand -hex 24) : il est
 #                      repris tel quel dans l'adresse de la base. Avec un caractère spécial (@ % / ? #), donnez aussi PROD_DATABASE_URL, où il est
-#                      encodé (%40 pour @) ;
+#                      encodé (%40 pour @). Jamais de $ : Compose y lit le nom d'une variable et coupe la valeur ;
 #   IMAGE              l'image à lancer (par défaut, la dernière publiée) ;
 #   APP_PORT           le port du site sur 127.0.0.1 (8080 par défaut) ;
 #   SITE_URL           l'adresse publique du site, sans barre finale (http://127.0.0.1:8080 par défaut) ;

@@ -21,6 +21,8 @@ Une seule variable le choisit, `FRANKENPHP_CONFIG`, reprise dans le [Caddyfile](
 | `worker ./public/index.php 4` | Mode worker, quatre workers |
 | vide | Mode classique |
 
+**Sur une grosse machine, fixez ce nombre.** FrankenPHP lance deux workers par processeur. Chacun peut tenir deux connexions à PostgreSQL : une pour les données, une pour les sessions. PostgreSQL en accepte 100 en tout. Le site peut donc les dépasser à partir de 25 processeurs environ (calculé) : des visiteurs reçoivent alors une erreur 500, avec « too many clients already » dans le journal.
+
 Le code n'a rien de spécial : le composant Runtime de Symfony reconnaît le mode worker tout seul, depuis Symfony 7.4. Voyez combien de workers tournent :
 
 ```bash
