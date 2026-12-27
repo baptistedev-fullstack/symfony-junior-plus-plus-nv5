@@ -8,9 +8,9 @@ Pour lire une contrainte comme `8.2.*` ou `^3.8`, voir [la fiche sur Composer](h
 
 | Élément | Version | Rôle |
 |---|---|---|
-| PHP | 8.5.12 | Le langage. Version de l'image, et minimum exigé par `composer.json` |
+| PHP | 8.5.14 | Le langage. Version de l'image. `composer.json` exige 8.5.12 au minimum |
 | Symfony | 8.2.* | Le framework |
-| FrankenPHP | 1.13.5 | Le serveur web et PHP. La 1.14.2 existe, mais sans étiquette pour PHP 8.5.12 au moment du choix |
+| FrankenPHP | 1.14.3 | Le serveur web et PHP |
 | Caddy | 2.11.9 | Le serveur web à l'intérieur de FrankenPHP (`frankenphp version`, non comparée par le test) |
 | Extension opentelemetry | 1.5.0 | Les traces ([fiche 6](formations/06-traces.md)). Absente de votre machine sans doute, présente dans l'image |
 
@@ -20,7 +20,7 @@ Une étiquette comme `postgres:16-alpine` peut être repoussée par ses auteurs 
 
 | Étiquette d'origine | Début du digest | Rôle | Où |
 |---|---|---|---|
-| `dunglas/frankenphp:1.13.5-php8.5.12-trixie` | `7e73a27eb771` | La base du site | [Dockerfile](../Dockerfile) |
+| `dunglas/frankenphp:1.14.3-php8.5.14-trixie` | `844173728f93` | La base du site | [Dockerfile](../Dockerfile) |
 | `postgres:16-alpine` | `20edbde7749f` | La base de données | [compose.yaml](../compose.yaml), [compose.prod.yaml](../compose.prod.yaml), [ci.yml](../.github/workflows/ci.yml) |
 | `prom/prometheus:v3.17.0` | `a6f2ddb4d32d` | Les mesures | [compose.observabilite.yaml](../compose.observabilite.yaml) |
 | `grafana/loki:3.7.11` | `4c86f2ad5003` | Les journaux | le même |
