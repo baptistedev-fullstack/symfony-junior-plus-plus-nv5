@@ -40,7 +40,7 @@ docker compose exec app sh -c 'curl -s http://127.0.0.1:9180/metrics | grep ^fra
 
 Sans traces, le mode worker répond ici environ six fois plus de redirections par seconde. Les traces, expliquées dans [la fiche 6](06-traces.md), coûtent cher dans les deux modes : elles sont toutes gardées dans cette mesure.
 
-**D'où viennent ces chiffres.** De [tests/comparer-modes.sh](../../tests/comparer-modes.sh), le 23 décembre 2026, sur un Apple M3 (macOS, Docker 29.8.2 avec 8 processeurs et 7,7 Gio de mémoire) : FrankenPHP 1.13.5, PHP 8.5.12, Symfony 8.2.2, PostgreSQL 16.13. Huit fils PHP dans les deux modes, 3 000 redirections à huit de front, trois passages, la valeur du milieu. L'image était construite pour cette machine (arm64), ce n'est pas l'image publiée. Votre machine donnera d'autres chiffres ; l'écart entre les modes, lui, devrait se retrouver.
+**D'où viennent ces chiffres.** De [tests/comparer-modes.sh](../../tests/comparer-modes.sh), le 23 décembre 2026, sur un Apple M3 (macOS, Docker 29.8.2 avec 8 processeurs et 7,7 Gio de mémoire) : FrankenPHP 1.13.5, PHP 8.5.12, Symfony 8.2.2, PostgreSQL 16.13. Huit fils PHP dans les deux modes, 3 000 redirections à huit de front, trois passages, la valeur du milieu. L'image était construite pour cette machine (arm64), ce n'est pas l'image publiée. L'image est passée depuis à FrankenPHP 1.14.3 et PHP 8.5.14 ; les mesures n'ont pas été refaites. Votre machine donnera d'autres chiffres ; l'écart entre les modes, lui, devrait se retrouver.
 
 Le script vérifie qu'il mesure bien ce qu'il annonce : chaque réponse est une 302, et les traces arrivent vraiment quand elles sont activées. Sans ce contrôle, un export de traces mal réglé, qui n'envoie rien, paraîtrait très rapide.
 

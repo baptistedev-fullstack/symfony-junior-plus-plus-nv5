@@ -5,8 +5,8 @@
 #   production : ne garde que ce qui fait tourner le site, sous un utilisateur sans privilège.
 #
 # Base épinglée par digest (l'index multi-architecture) : une étiquette peut être repoussée. L'étiquette correspondante :
-# dunglas/frankenphp:1.13.5-php8.5.12-trixie
-FROM dunglas/frankenphp@sha256:7e73a27eb7712a5b4073b92f8f0dec91e9400138604b76cc791589faaa6a639c AS base
+# dunglas/frankenphp:1.14.3-php8.5.14-trixie
+FROM dunglas/frankenphp@sha256:844173728f930a0d5ce86a2b75255b32966b57842f2a302c63fa2c13db687ffb AS base
 
 # intl : formats et traductions de Symfony. pdo_pgsql : le pilote de PostgreSQL. opcache : le code compilé gardé en mémoire.
 # opentelemetry : les traces ; installée mais inactive, l'environnement l'active (OTEL_PHP_AUTOLOAD_ENABLED, cible « production »).

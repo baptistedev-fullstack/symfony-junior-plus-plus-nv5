@@ -49,7 +49,7 @@ class DockerSetupTest extends TestCase
         $dockerfile = $this->file('Dockerfile');
 
         $this->assertSame(1, preg_match_all('/^FROM dunglas\/frankenphp@sha256:[0-9a-f]{64} AS base$/m', $dockerfile));
-        $this->assertStringContainsString('dunglas/frankenphp:1.13.5-php8.5.12-trixie', $dockerfile);
+        $this->assertStringContainsString('dunglas/frankenphp:1.14.3-php8.5.14-trixie', $dockerfile);
         $this->assertMatchesRegularExpression('/^\s*image: postgres@sha256:[0-9a-f]{64}$/m', $this->file('compose.prod.yaml'));
     }
 
