@@ -114,17 +114,18 @@ class LinkPagesTest extends LinkWebTestCase
     public function testTheShortUrlIgnoresTheHostHeader(): void
     {
         $this->logIn('lea@example.com');
-        $crawler = $this->client->request('GET', '/liens', server: ['HTTP_HOST' => 'pirate.example', 'HTTP_X_FORWARDED_HOST' => 'pirate.example']);
+        $crawler = $this->client->request('GET', '/liens', server: ['HTTP_HOST' => '127.0.0.1:8099', 'HTTP_X_FORWARDED_HOST' => 'pirate.example']);
 
         $this->assertResponseIsSuccessful();
         $this->assertStringNotContainsString('pirate.example', $crawler->filter('.links')->text());
+        $this->assertStringNotContainsString('127.0.0.1', $crawler->filter('.links')->text());
         $this->assertStringContainsString('https://court.test/'.$this->linksOf('lea@example.com')[0]->getCode(), $crawler->filter('.links')->text());
 
         // Ni dans le message qui suit une création.
-        $this->client->request('POST', '/liens', ['link' => ['target' => 'https://example.com/ok', '_token' => $this->formToken()]], server: ['HTTP_HOST' => 'pirate.example']);
+        $this->client->request('POST', '/liens', ['link' => ['target' => 'https://example.com/ok', '_token' => $this->formToken()]], server: ['HTTP_HOST' => '127.0.0.1:8099']);
         $this->client->followRedirect();
         $this->assertSelectorTextContains('.flash-success', 'https://court.test/');
-        $this->assertSelectorTextNotContains('.flash-success', 'pirate.example');
+        $this->assertSelectorTextNotContains('.flash-success', '127.0.0.1');
     }
 
     public function testDisablingALinkTurnsItOffForGood(): void

@@ -368,6 +368,10 @@ if etape_jouee 4; then
   get "$dossier/session" "/liens/$code_lien/statistiques"
   verifier "la page des statistiques du lien" 200 "$statut"
   verifier "un code inconnu : 404" 404 "$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "$site/zzzzzzz")"
+  # Un site malveillant fait pointer son nom vers 127.0.0.1 : seul le contrôle de l'hôte l'arrête. Cent demandes : chaque worker garde l'application en mémoire.
+  verifier "un hôte étranger est refusé par chaque worker" "100 400" \
+    "$(curl --silent --max-time 60 --parallel --output /dev/null --write-out '%{http_code}\n' --header 'Host: pirate.example' "$site/connexion?[1-100]" | sort | uniq -c | xargs)"
+  verifier "localhost est accepté" 200 "$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' --header 'Host: localhost' "$site/connexion")"
   fin_phase "4 compte, lien, redirection" "$debut"
 fi
 
@@ -658,6 +662,8 @@ if etape_jouee 10; then
   verifier_contient "adresse publique : le cookie du membre est Secure" "; secure" "$(printf '%s' "$cookie_pose" | tr '[:upper:]' '[:lower:]')"
   verifier "adresse publique : sa liste de liens" 200 \
     "$(curl --silent --max-time 15 "${par_le_proxy[@]}" --header "Cookie: ${cookie_pose%%;*}" --output /dev/null --write-out '%{http_code}' "$site/liens")"
+  verifier "adresse publique : un hôte étranger est refusé, même si X-Forwarded-Host donne le bon nom" 400 \
+    "$(curl --silent --max-time 15 --header 'Host: pirate.example' --header 'X-Forwarded-Proto: https' --header 'X-Forwarded-Host: court.example' --output /dev/null --write-out '%{http_code}' "$site/connexion")"
   # b. Une adresse qui n'est pas de confiance (le proxy déclaré n'est pas celui qui parle) : X-Forwarded-For est ignoré.
   SITE_URL=https://court.example SYMFONY_TRUSTED_PROXIES=203.0.113.1 borne 240 dc up -d --force-recreate app > "$dossier/up" 2>&1 \
     || { code_borne=$?; cat "$dossier/up" >&2; apres_borne "$code_borne" "docker compose up app" 240; echec "docker compose up app a échoué (code $code_borne)."; }

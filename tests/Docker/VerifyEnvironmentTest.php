@@ -124,6 +124,9 @@ class VerifyEnvironmentTest extends TestCase
         yield 'DEFAULT_URI avec une espace devant' => ['DEFAULT_URI', ' https://court.example'];
         yield 'DEFAULT_URI avec un saut de ligne final' => ['DEFAULT_URI', "https://court.example\n"];
         yield 'DEFAULT_URI ftp' => ['DEFAULT_URI', 'ftp://court.example'];
+        yield 'DEFAULT_URI sans hôte' => ['DEFAULT_URI', 'http:///ici'];
+        yield 'DEFAULT_URI avec un hôte accentué' => ['DEFAULT_URI', 'http://café.example'];
+        yield 'DEFAULT_URI avec un port impossible' => ['DEFAULT_URI', 'http://court.example:99999'];
         yield 'DATABASE_URL mysql' => ['DATABASE_URL', 'mysql://app:x@database:3306/app'];
         yield 'DATABASE_URL sqlite' => ['DATABASE_URL', 'sqlite:///var/data.db'];
     }
