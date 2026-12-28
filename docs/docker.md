@@ -76,7 +76,7 @@ Ce petit réseau utilise `10.213.87.0/29`. Trois limites :
 | `POSTGRES_PASSWORD` | **obligatoire** | Le mot de passe de la base : `openssl rand -hex 24` |
 | `IMAGE` | `ghcr.io/baptistedev-fullstack/symfony-junior-plus-plus-nv5:latest` | L'image du site |
 | `APP_PORT` | `8080` | Le port du site sur `127.0.0.1` |
-| `SITE_URL` | `http://127.0.0.1:${APP_PORT:-8080}` | L'adresse publique du site, sans barre finale |
+| `SITE_URL` | `http://127.0.0.1:${APP_PORT:-8080}` | L'adresse publique du site, sans barre finale. Tout autre hôte est refusé, sauf les deux adresses locales |
 | `PROD_DATABASE_URL` | `postgresql://app:${POSTGRES_PASSWORD}@database:5432/app?serverVersion=16&charset=utf8` | L'adresse complète de la base, si elle est ailleurs ou si son mot de passe contient un caractère spécial |
 | `SYMFONY_TRUSTED_PROXIES` | aucun | L'adresse du proxy, obligatoire si `SITE_URL` est en `https` |
 | `FRANKENPHP_CONFIG` | `worker ./public/index.php` | Le mode et le nombre de workers ([fiche 3](formations/03-classique-ou-worker.md#le-réglage)) |
@@ -113,6 +113,37 @@ Ce que lit le conteneur du site, si vous le lancez sans Compose. [docker/verifie
 | `OTEL_LOGS_EXPORTER` | `none` | Les journaux passent par Docker |
 | `OTEL_SERVICE_NAME` | `raccourcisseur` | Le nom du site dans les traces |
 
+## L'hôte est contrôlé
+
+Le site n'écoute que sur votre machine (`127.0.0.1`). On pourrait croire que cela suffit. Non : **votre navigateur est aussi sur votre machine**, et il ouvre des pages venues d'ailleurs.
+
+L'attaque s'appelle le ***DNS rebinding***, ou « changement d'adresse ». Le DNS est l'annuaire qui donne l'adresse d'un nom.
+
+1. Vous ouvrez une page piégée, sur `pirate.example:8080`, le même port que votre site.
+2. Son auteur change l'annuaire : `pirate.example` désigne maintenant `127.0.0.1`.
+3. Pour le navigateur, rien n'a changé : même nom, donc même site. La page a le droit de lire les réponses.
+4. Ces réponses viennent maintenant de votre raccourcisseur.
+
+La protection contre les formulaires d'un autre site n'y voit rien : l'origine annoncée et l'hôte demandé portent le même nom, `pirate.example`.
+
+Le navigateur écrit dans l'en-tête `Host` le nom qu'il croit visiter. [framework.yaml](../config/packages/framework.yaml) n'accepte que celui de `SITE_URL` et les deux adresses locales :
+
+```yaml
+trusted_hosts: ['%env(host_pattern:DEFAULT_URI)%', '^127\.0\.0\.1$', '^localhost$']
+```
+
+Tout autre nom reçoit une erreur 400. Pour voir la différence :
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/sante/pret
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: pirate.example' http://127.0.0.1:8080/sante/pret
+```
+
+La première ligne répond `200`, la seconde `400`.
+
+- **Un site servi sous deux noms** doit déclarer le second dans `config/packages/framework.yaml` : `SITE_URL` n'en porte qu'un.
+- **Les fichiers de `public/`, comme les styles, répondent à tous les hôtes.** Caddy les sert sans passer par Symfony. Ils sont publics, il n'y a rien à y lire.
+
 ## Derrière un proxy HTTPS
 
 L'image parle HTTP. Sur Internet, un **proxy** (un serveur placé devant) reçoit le HTTPS, puis transmet en HTTP. Il ajoute l'adresse du visiteur dans des en-têtes `X-Forwarded-*`. Symfony ne les croit que si le proxy est déclaré :
@@ -127,6 +158,9 @@ Sans la seconde ligne, le conteneur **refuse de démarrer**. Il aurait sinon mar
 - Donnez l'adresse **que le conteneur voit**. Pour un proxy installé sur la machine, c'est la passerelle du réseau Docker : `docker network inspect junior-plus-plus-nv5-prod_default --format '{{(index .IPAM.Config 0).Gateway}}'`.
 - Jamais `0.0.0.0/0` : n'importe qui pourrait alors choisir l'adresse IP qu'il déclare. Le conteneur refuse cette valeur.
 - Le proxy doit **remplacer** les en-têtes `X-Forwarded-*` reçus du visiteur, pas les compléter.
+- Le proxy doit **transmettre l'en-tête `Host` tel quel** : un autre nom serait refusé par une erreur 400.
+
+**Pourquoi `X-Forwarded-Host` est-il ignoré ?** Certains proxys y écrivent l'hôte d'origine. Si Symfony le croyait, il le contrôlerait à la place de `Host`. Or une page piégée peut écrire cet en-tête elle-même, si le proxy le laisse passer.
 
 Le comportement derrière un proxy est essayé par l'étape 10 de [tests/verifier-image.sh](../tests/verifier-image.sh), avec des en-têtes envoyés par `curl`. La connexion, la création d'un lien et la redirection ont aussi été essayées à la main derrière un vrai proxy HTTPS ; la CI ne rejoue pas cet essai.
 

@@ -6,7 +6,7 @@
 //   - APP_SECRET, DATABASE_URL ou DEFAULT_URI est vide ou absent ;
 //   - APP_SECRET vaut une valeur écrite dans le dépôt (publique) ou fait moins de 32 octets ;
 //   - DATABASE_URL ne s'analyse pas : le plus souvent, un caractère spécial du mot de passe n'est pas encodé ;
-//   - DEFAULT_URI ne commence pas par http:// ou https:// ; DATABASE_URL n'est pas une adresse postgresql:// ;
+//   - DEFAULT_URI ne commence pas par http:// ou https://, ou n'a pas d'hôte lisible ; DATABASE_URL n'est pas une adresse postgresql:// ;
 //   - SYMFONY_TRUSTED_PROXIES contient un sous-réseau « /0 » (toutes les adresses de confiance : n'importe qui choisirait son adresse IP) ;
 //   - DEFAULT_URI est en https et SYMFONY_TRUSTED_PROXIES est vide : l'image ne parle que HTTP, donc un site en https est derrière un proxy.
 //     Non déclaré, Symfony verrait l'adresse du proxy pour tous les visiteurs : une seule limite de connexion par adresse IP pour tous,
@@ -61,6 +61,19 @@ function probleme_adresse_de_base(string $adresse): ?string
     return null;
 }
 
+/** La raison pour laquelle l'adresse publique n'est pas bonne, ou null. L'application n'accepte que son hôte : mal écrit, il ferait refuser toutes les demandes. */
+function probleme_adresse_publique(string $adresse): ?string
+{
+    if (1 !== preg_match('~^https?://\S+\z~i', $adresse)) {
+        return 'doit être l\'adresse publique du site, commençant par http:// ou https://, sans espace.';
+    }
+    if (1 !== preg_match('~^https?://(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]+))?(?:[/?#]|\z)~i', $adresse, $trouve)) {
+        return 'n\'a pas de nom d\'hôte lisible. Un nom accentué s\'écrit sous sa forme « xn-- ».';
+    }
+
+    return isset($trouve[1]) && '' !== $trouve[1] && ((int) $trouve[1] < 1 || (int) $trouve[1] > 65535) ? 'a un port impossible : il va de 1 à 65535.' : null;
+}
+
 $problemes = [];
 
 foreach (['APP_SECRET', 'DATABASE_URL', 'DEFAULT_URI'] as $nom) {
@@ -87,8 +100,8 @@ if (null !== $base && null !== ($raison = probleme_adresse_de_base($base))) {
 }
 
 $adresse_publique = valeur('DEFAULT_URI');
-if (null !== $adresse_publique && 1 !== preg_match('~^https?://\S+\z~i', $adresse_publique)) {
-    $problemes['DEFAULT_URI'] = 'doit être l\'adresse publique du site, commençant par http:// ou https://, sans espace.';
+if (null !== $adresse_publique && null !== ($raison = probleme_adresse_publique($adresse_publique))) {
+    $problemes['DEFAULT_URI'] = $raison;
 }
 
 // Les proxys de confiance : une liste séparée par des virgules ; les éléments vides ne comptent pas.

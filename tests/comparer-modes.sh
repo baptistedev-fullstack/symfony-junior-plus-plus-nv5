@@ -45,7 +45,7 @@ exiger_outils docker curl jq awk od pkill
 # lancer_ab <nombre> : des redirections à huit de front. La sortie d'ab va dans le fichier « ab ».
 lancer_ab() {
   docker run --rm --label "$etiquette_run" --network "${projet}_default" "$image_ab" \
-    ab -q -n "$1" -c "$fils" "http://app:8080/$code_lien" > "$dossier/ab" 2>&1 < /dev/null || echec "ab a échoué" "$(tail -n 3 "$dossier/ab")"
+    ab -q -n "$1" -c "$fils" -H 'Host: 127.0.0.1' "http://app:8080/$code_lien" > "$dossier/ab" 2>&1 < /dev/null || echec "ab a échoué" "$(tail -n 3 "$dossier/ab")"
 }
 
 # Une mesure de FrankenPHP ou de Caddy, lue dans le conteneur : mesure <début de la ligne, expression régulière d'awk>. Somme des lignes.

@@ -14,7 +14,7 @@ Trois sont obligatoires :
 |---|---|
 | `APP_SECRET` | Le secret de Symfony. Il signe des données que le navigateur renvoie. Au moins 32 octets, tirés au hasard |
 | `DATABASE_URL` | L'adresse de la base, avec l'utilisateur et le mot de passe |
-| `DEFAULT_URI` | L'adresse publique du site. Elle sert à écrire les liens courts |
+| `DEFAULT_URI` | L'adresse publique du site. Elle sert à écrire les liens courts, et tout autre hôte est refusé |
 
 La liste complète est dans [docker.md](../docker.md#les-variables-du-conteneur).
 

@@ -100,7 +100,7 @@ Lance l'image avec [compose.prod.yaml](../compose.prod.yaml), devant une vraie b
 | 1 | Utilisateur et contenu de l'image | Pas de `root`, ni Composer, ni tests, ni fixtures, ni `.env` rempli |
 | 2 | Refus de démarrer avec un secret absent ou public | Le message dit quoi faire, sans répéter la valeur |
 | 3 | Démarrage avec les seules variables documentées, migration | La documentation suffit pour démarrer ; un seul port est publié ; les en-têtes de protection sont là |
-| 4 | Compte, connexion, lien, redirection | Un membre et un visiteur font leur parcours, et le clic est compté |
+| 4 | Compte, connexion, lien, redirection | Un membre et un visiteur font leur parcours, et le clic est compté. Un hôte étranger est refusé |
 | 5 | Conteneur « app » supprimé puis recréé : session et compteurs gardés | Le conteneur peut se jeter : rien d'important n'y est |
 | 6 | Lecture seule, capacités | Lecture seule, aucune capacité ; le site n'écrit que dans le dossier prévu |
 | 7 | Aucune valeur factice de la construction dans le cache | L'image lit bien ses réglages au démarrage |
