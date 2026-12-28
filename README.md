@@ -227,7 +227,7 @@ Un même fil les relie : **que se passe-t-il quand quelque chose tombe en panne 
 ## Navigation dans le parcours
 
 - Niveau précédent : [symfony-junior-plus-plus-nv4](https://github.com/baptistedev-fullstack/symfony-junior-plus-plus-nv4), des scores de football en direct.
-- Niveau suivant : `symfony-senior-nv1` (à venir), des réservations d'hôtel et une architecture hexagonale.
+- Niveau suivant : [`symfony-senior-nv1`](https://github.com/baptistedev-fullstack/symfony-senior-nv1), des réservations d'hôtel et une architecture hexagonale.
 
 ## Licence
 
