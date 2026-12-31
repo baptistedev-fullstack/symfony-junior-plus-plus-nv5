@@ -83,6 +83,12 @@ RUN chmod -R go-w /app
 
 FROM base AS production
 
+# En-têtes du noyau, venus de l'image de base : Debian en a corrigé les failles après sa construction. À retirer quand une
+# base plus récente les contient.
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends --only-upgrade linux-libc-dev \
+    && rm -rf /var/lib/apt/lists/*
+
 # 10001 : un identifiant sans compte connu sur la machine hôte, loin des identifiants habituels (1000 et suivants).
 RUN useradd --uid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin app \
     && chown -R 10001:10001 /data /config \

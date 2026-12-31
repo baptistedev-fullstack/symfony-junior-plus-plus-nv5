@@ -14,6 +14,8 @@ Pour lire une contrainte comme `8.2.*` ou `^3.8`, voir [la fiche sur Composer](h
 | Caddy | 2.11.9 | Le serveur web à l'intérieur de FrankenPHP (`frankenphp version`, non comparée par le test) |
 | Extension opentelemetry | 1.5.0 | Les traces ([fiche 6](formations/06-traces.md)). Absente de votre machine sans doute, présente dans l'image |
 
+**Un paquet du système n'a pas de version figée : `linux-libc-dev`.** Il vient de l'image de base et contient des fichiers du noyau Linux, utiles à la compilation. Des failles y ont été corrigées après la construction de cette image. L'étape `production` installe donc la version la plus récente, celle du jour de la construction. La ligne est à retirer quand une image de base plus récente contient la correction.
+
 ## Images épinglées par digest
 
 Une étiquette comme `postgres:16-alpine` peut être repoussée par ses auteurs : le même nom donnerait une autre image. Un **digest** (`sha256:…`) désigne une image précise, pour toujours. Le tableau donne le début de chacun.
