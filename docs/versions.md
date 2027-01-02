@@ -16,6 +16,8 @@ Pour lire une contrainte comme `8.2.*` ou `^3.8`, voir [la fiche sur Composer](h
 
 **Un paquet du système n'a pas de version figée : `linux-libc-dev`.** Il vient de l'image de base et contient des fichiers du noyau Linux, utiles à la compilation. Des failles y ont été corrigées après la construction de cette image. L'étape `production` installe donc la version la plus récente, celle du jour de la construction. La ligne est à retirer quand une image de base plus récente contient la correction.
 
+**Des failles connues restent dans les images de PostgreSQL, Caddy, Grafana, Loki, Tempo, Alloy et Prometheus.** Relevé du 2 janvier 2027, avec Trivy : des failles graves y sont signalées, alors que ce sont les versions les plus récentes de ces images. Pour PostgreSQL, presque toutes viennent de `gosu`, un petit outil qui ne sert qu'au démarrage. Il faut attendre que leurs auteurs publient une image corrigée, puis la mettre à jour ici.
+
 ## Images épinglées par digest
 
 Une étiquette comme `postgres:16-alpine` peut être repoussée par ses auteurs : le même nom donnerait une autre image. Un **digest** (`sha256:…`) désigne une image précise, pour toujours. Le tableau donne le début de chacun.
@@ -23,7 +25,7 @@ Une étiquette comme `postgres:16-alpine` peut être repoussée par ses auteurs 
 | Étiquette d'origine | Début du digest | Rôle | Où |
 |---|---|---|---|
 | `dunglas/frankenphp:1.14.3-php8.5.14-trixie` | `844173728f93` | La base du site | [Dockerfile](../Dockerfile) |
-| `postgres:16-alpine` | `20edbde7749f` | La base de données | [compose.yaml](../compose.yaml), [compose.prod.yaml](../compose.prod.yaml), [ci.yml](../.github/workflows/ci.yml) |
+| `postgres:16-alpine` | `e7642ac3e515` | La base de données | [compose.yaml](../compose.yaml), [compose.prod.yaml](../compose.prod.yaml), [ci.yml](../.github/workflows/ci.yml) |
 | `prom/prometheus:v3.17.0` | `a6f2ddb4d32d` | Les mesures | [compose.observabilite.yaml](../compose.observabilite.yaml) |
 | `grafana/loki:3.7.11` | `4c86f2ad5003` | Les journaux | le même |
 | `grafana/tempo:3.1.2` | `9864b014568a` | Les traces | le même |
@@ -72,22 +74,22 @@ Chaque ligne a été contrôlée dans le `CHANGELOG.md` du paquet, dans `vendor/
 | `open-telemetry/opentelemetry-auto-pdo` | 0.6.0 | Chronomètre les appels à la base |
 | `open-telemetry/opentelemetry-auto-symfony` | 1.7.3 | Chronomètre les requêtes |
 | `open-telemetry/sdk` | 1.21.0 | La bibliothèque d'OpenTelemetry |
-| `symfony/asset-mapper` | v8.2.1 | Les fichiers CSS et JavaScript |
-| `symfony/clock` | v8.2.0 | L'heure, remplaçable dans un test |
-| `symfony/console` | v8.2.2 | `bin/console` |
-| `symfony/dotenv` | v8.2.2 | La lecture de `.env` |
+| `symfony/asset-mapper` | v8.2.3 | Les fichiers CSS et JavaScript |
+| `symfony/clock` | v8.2.3 | L'heure, remplaçable dans un test |
+| `symfony/console` | v8.2.3 | `bin/console` |
+| `symfony/dotenv` | v8.2.3 | La lecture de `.env` |
 | `symfony/flex` | v2.12.0 | Les recettes à l'installation d'un paquet |
-| `symfony/form` | v8.2.2 | Le formulaire de création |
-| `symfony/framework-bundle` | v8.2.2 | Le cœur du framework |
-| `symfony/http-client` | v8.2.2 | Le client qui envoie les traces, et celui de l'audit JavaScript |
+| `symfony/form` | v8.2.3 | Le formulaire de création |
+| `symfony/framework-bundle` | v8.2.3 | Le cœur du framework |
+| `symfony/http-client` | v8.2.3 | Le client qui envoie les traces, et celui de l'audit JavaScript |
 | `symfony/monolog-bundle` | v4.1.0 | Les journaux |
-| `symfony/rate-limiter` | v8.2.1 | Les limites |
+| `symfony/rate-limiter` | v8.2.3 | Les limites |
 | `symfony/runtime` | v8.2.1 | Le lancement, en mode classique ou worker |
-| `symfony/security-bundle` | v8.2.2 | La connexion |
-| `symfony/translation` | v8.2.2 | Les messages de Symfony en français |
-| `symfony/twig-bundle` | v8.2.1 | Les pages |
-| `symfony/validator` | v8.2.2 | La vérification des adresses |
-| `symfony/yaml` | v8.2.2 | La lecture de la configuration |
+| `symfony/security-bundle` | v8.2.3 | La connexion |
+| `symfony/translation` | v8.2.3 | Les messages de Symfony en français |
+| `symfony/twig-bundle` | v8.2.3 | Les pages |
+| `symfony/validator` | v8.2.3 | La vérification des adresses |
+| `symfony/yaml` | v8.2.3 | La lecture de la configuration |
 | `twig/extra-bundle` | v3.32.0 | Regroupe les extensions de Twig |
 | `twig/intl-extra` | v3.32.0 | Les dates en français |
 
@@ -98,14 +100,14 @@ Chaque ligne a été contrôlée dans le `CHANGELOG.md` du paquet, dans `vendor/
 | `dama/doctrine-test-bundle` | v8.8.0 | Annule après chaque test ce qu'il a écrit en base |
 | `dbrekelmans/bdi` | 1.4.1 | Installe le `chromedriver` |
 | `doctrine/doctrine-fixtures-bundle` | 4.3.1 | Les données de démonstration |
-| `friendsofphp/php-cs-fixer` | v3.95.33 | Le style du code |
+| `friendsofphp/php-cs-fixer` | v3.96.2 | Le style du code |
 | `phpstan/extension-installer` | 1.4.4 | Branche les extensions de PHPStan |
 | `phpstan/phpstan` | 2.4.1 | Cherche des erreurs sans exécuter le code |
 | `phpstan/phpstan-doctrine` | 2.1.10 | PHPStan et Doctrine |
 | `phpstan/phpstan-symfony` | 2.1.3 | PHPStan et Symfony |
-| `phpunit/phpunit` | 13.5.5 | Les tests |
-| `symfony/browser-kit` | v8.2.2 | Simule un navigateur dans un test |
-| `symfony/css-selector` | v8.2.1 | Trouve un élément d'une page dans un test |
+| `phpunit/phpunit` | 13.5.7 | Les tests |
+| `symfony/browser-kit` | v8.2.3 | Simule un navigateur dans un test |
+| `symfony/css-selector` | v8.2.3 | Trouve un élément d'une page dans un test |
 | `symfony/maker-bundle` | 1.68.0 | Les générateurs de code |
 | `symfony/panther` | v2.4.0 | Pilote un vrai Chrome |
 | `symfony/phpunit-bridge` | v8.2.1 | Les outils de test de Symfony |
